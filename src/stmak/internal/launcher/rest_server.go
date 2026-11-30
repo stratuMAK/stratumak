@@ -249,7 +249,12 @@ func (l *Launcher) startAPIServer() {
 		addr = ln.Addr().String()
 	}
 
+	serving := make(chan struct{})
+	l.apiMu.Lock()
+	l.apiServing = serving
+	l.apiMu.Unlock()
 	go func() {
+		defer close(serving)
 		l.logger.Info("starting REST API server", "addr", addr)
 		serve := srv.ListenAndServe
 		if ln != nil {
@@ -292,8 +297,10 @@ func (l *Launcher) stopAPIServer() {
 	l.apiMu.Lock()
 	srv := l.apiServer
 	ln := l.apiListener
+	serving := l.apiServing
 	l.apiServer = nil
 	l.apiListener = nil
+	l.apiServing = nil
 	l.apiMu.Unlock()
 	// Shutdown only knows about listeners the server is serving, so a bind that
 	// startup never got as far as serving (an earlier step failed) has to be
@@ -309,5 +316,11 @@ func (l *Launcher) stopAPIServer() {
 	defer cancel()
 	if err := srv.Shutdown(ctx); err != nil {
 		l.logger.Debug("REST API server shutdown error", "error", err)
+	}
+	// Serve returns as soon as Shutdown has closed its listener; wait for
+	// the goroutine to judge that return, so the stop is complete -- its
+	// verdict (a clean stop, or l.fail) is in -- when this returns.
+	if serving != nil {
+		<-serving
 	}
 }

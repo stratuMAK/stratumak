@@ -93,6 +93,7 @@ type Launcher struct {
 	apiMu        sync.Mutex
 	apiServer    *apiserver.Server // REST API server for halcmd and external tools
 	apiListener  net.Listener      // bound at startup, served later (see createAPIServer)
+	apiServing   chan struct{}     // closed when the serve goroutine has ended (startAPIServer)
 	shutdownCh   chan struct{}     // closed by signal handler to unblock wait
 	shutdownOnce sync.Once         // ensures shutdownCh is closed exactly once
 	fatalMu      sync.Mutex        // guards fatalErr
