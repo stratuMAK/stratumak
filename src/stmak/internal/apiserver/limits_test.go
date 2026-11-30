@@ -137,7 +137,7 @@ func TestLimitListenerBoundsAcceptedConnections(t *testing.T) {
 		select {
 		case a := <-accepted:
 			serverSide = append(serverSide, a)
-		case <-time.After(3 * time.Second):
+		case <-time.After(testHang):
 			t.Fatalf("connection %d was not accepted", i)
 		}
 	}
@@ -149,10 +149,16 @@ func TestLimitListenerBoundsAcceptedConnections(t *testing.T) {
 		t.Fatalf("dial 3: %v", err)
 	}
 	defer func() { _ = third.Close() }()
+	// The accept loop parks on the slot semaphore, before it takes anything
+	// from the kernel: from there the third cannot be accepted until a slot
+	// frees. (A listener without the cap would accept it instead of parking.)
+	waitFor(t, "the accept loop to wait for a slot", func() bool {
+		return goroutineParkedIn("(*limitedListener).Accept", "[select")
+	})
 	select {
 	case <-accepted:
 		t.Fatal("a third connection was accepted above the cap of 2")
-	case <-time.After(250 * time.Millisecond):
+	default:
 	}
 
 	// Closing an accepted connection frees its slot, and the queued connection
@@ -161,7 +167,7 @@ func TestLimitListenerBoundsAcceptedConnections(t *testing.T) {
 	select {
 	case a := <-accepted:
 		_ = a.Close()
-	case <-time.After(3 * time.Second):
+	case <-time.After(testHang):
 		t.Fatal("the queued connection was not accepted after a slot freed")
 	}
 }
@@ -228,7 +234,7 @@ func TestServeHonoursConnectionCap(t *testing.T) {
 
 	// Shutdown must still complete while the cap is saturated — a blocked
 	// Accept must not keep Serve() alive, or a shutdown under load would hang.
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testHang)
 	defer cancel()
 	if err := s.Shutdown(ctx); err != nil {
 		t.Fatalf("Shutdown while saturated: %v", err)
@@ -239,7 +245,7 @@ func TestServeHonoursConnectionCap(t *testing.T) {
 		if err != http.ErrServerClosed {
 			t.Errorf("Serve returned %v, want ErrServerClosed", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(testHang):
 		t.Fatal("Serve did not return after Shutdown while the cap was saturated")
 	}
 }
@@ -255,7 +261,7 @@ func TestWatchEndpointHonoursWSCap(t *testing.T) {
 	srv := httptest.NewServer(s.Handler())
 	defer srv.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testHang)
 	defer cancel()
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/v1/watch"
 
@@ -277,7 +283,7 @@ func TestWatchEndpointHonoursWSCap(t *testing.T) {
 	// Closing the first connection frees the slot. The server releases it when
 	// its ServeHTTP returns, which happens asynchronously after the close.
 	_ = first.Close(websocket.StatusNormalClosure, "")
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(testHang)
 	for {
 		conn, _, err := websocket.Dial(ctx, wsURL, nil)
 		if err == nil {
@@ -304,7 +310,7 @@ func TestStreamEndpointSharesWSCap(t *testing.T) {
 	srv := httptest.NewServer(s.Handler())
 	defer srv.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testHang)
 	defer cancel()
 	base := "ws" + strings.TrimPrefix(srv.URL, "http")
 
@@ -332,7 +338,7 @@ func TestWSCapUnlimitedByDefaultWhenDisabled(t *testing.T) {
 	srv := httptest.NewServer(s.Handler())
 	defer srv.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testHang)
 	defer cancel()
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/v1/watch"
 
@@ -364,7 +370,7 @@ func TestRefusedUpgradeDoesNotLeakASlot(t *testing.T) {
 	srv := httptest.NewServer(s.Handler())
 	defer srv.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testHang)
 	defer cancel()
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/v1/watch"
 

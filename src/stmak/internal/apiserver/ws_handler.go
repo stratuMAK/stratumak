@@ -466,6 +466,14 @@ func (c *wsConn) writeBinary(data []byte) error {
 // could still be scheduled and arrive AFTER the new subscription's snapshot,
 // clobbering it on the client — which made newly-added watch items show up with
 // no value/type until a page reload.
+//
+// The write itself runs on the connection's context, not subCtx: coder/
+// websocket closes the whole connection when a write's context ends while
+// the write is in progress. A subscription cancelled mid-write -- an
+// unsubscribe, a resubscribe, an instance unloaded -- would otherwise drop
+// the client's connection with every other subscription on it. A write once
+// started finishes; a connection that cannot take it is ended by the
+// keepalive.
 func (c *wsConn) writeUpdate(subCtx context.Context, v interface{}) error {
 	data, err := json.Marshal(v)
 	if err != nil {
@@ -476,7 +484,7 @@ func (c *wsConn) writeUpdate(subCtx context.Context, v interface{}) error {
 	if err := subCtx.Err(); err != nil {
 		return err // subscription superseded or connection gone — drop
 	}
-	return c.conn.Write(subCtx, websocket.MessageText, data)
+	return c.conn.Write(c.ctx, websocket.MessageText, data)
 }
 
 func (c *wsConn) sendError(msg string) {
@@ -549,15 +557,7 @@ func (c *wsConn) handleSubscribe(sub wsSubscribe) {
 		return
 	}
 
-	rate := watchMeta.DefaultRate
-	if sub.RateMS > 0 {
-		requested := time.Duration(sub.RateMS) * time.Millisecond
-		// Clamp to minimum 10ms
-		if requested < 10*time.Millisecond {
-			requested = 10 * time.Millisecond
-		}
-		rate = requested
-	}
+	rate := watchRate(watchMeta.DefaultRate, sub.RateMS)
 
 	key := sub.API + "/" + sub.Instance + "/" + sub.Func
 
@@ -673,6 +673,20 @@ func (c *wsConn) handleCall(call wsCall) {
 		ID:   call.ID,
 		Data: result,
 	})
+}
+
+// minWatchRate is the floor of a subscription's poll interval: a client
+// asking for 0 or 1 ms would otherwise spin a ticker fast enough to starve
+// the controller.
+const minWatchRate = 10 * time.Millisecond
+
+// watchRate is the poll interval of a subscription: the client's rate_ms
+// when it gave one, clamped to minWatchRate, else the watch's default.
+func watchRate(defaultRate time.Duration, rateMS int) time.Duration {
+	if rateMS <= 0 {
+		return defaultRate
+	}
+	return max(time.Duration(rateMS)*time.Millisecond, minWatchRate)
 }
 
 func (c *wsConn) pushLoop(ctx context.Context, apiName, instance, funcName string, rate time.Duration, watch WatchFunc, delta, events bool) {

@@ -175,7 +175,7 @@ func TestPumpTransmitDrainsWhileWriteBlocks(t *testing.T) {
 		close(finished)
 	}()
 
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(testHang)
 	for p.next.Load() < 1<<20 {
 		if time.Now().After(deadline) {
 			t.Fatalf("drained %d of %d bytes while the write was blocked", p.next.Load(), 1<<20)
@@ -202,7 +202,12 @@ func TestPumpTransmitBoundsBacklog(t *testing.T) {
 			close(finished)
 		}()
 
-		time.Sleep(300 * time.Millisecond)
+		// The producer always has data, so the drain only ever idles when the
+		// queue has no room: once it is seen parked there, it polls no more
+		// while the write stays blocked, and what it took is final.
+		waitFor(t, "the drain to stop at the backlog cap", func() bool {
+			return goroutineParkedIn("PumpTransmit.func1", "[select")
+		})
 		// Messages of chunk bytes, each costing chunk+overhead against the cap.
 		held := p.next.Load()
 		maxMsgs := int64(pumpMaxQueued / (chunk + pumpMsgOverhead))
@@ -223,9 +228,12 @@ func TestPumpTransmitStopsOnWriteError(t *testing.T) {
 	c.fail = errors.New("client gone")
 	p := &counterProducer{chunk: 10, limit: 1 << 40}
 	PumpTransmit(c, p.poll)
-
 	polls := p.polls.Load()
-	time.Sleep(20 * time.Millisecond)
+
+	// The drain goroutine is the only caller of poll. Once it has ended --
+	// it may still be returning right after PumpTransmit did -- no call can
+	// come any more, so the count now is final.
+	waitFor(t, "the drain goroutine to end", func() bool { return goroutinesIn("PumpTransmit.func1") == 0 })
 	if after := p.polls.Load(); after != polls {
 		t.Errorf("poll called %d times after PumpTransmit returned", after-polls)
 	}
@@ -243,7 +251,7 @@ func TestPumpTransmitStopsOnDone(t *testing.T) {
 	close(c.done)
 	select {
 	case <-finished:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testHang):
 		t.Fatal("PumpTransmit did not return after Done")
 	}
 }

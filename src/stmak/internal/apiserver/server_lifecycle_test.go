@@ -55,7 +55,7 @@ func TestServeAndShutdown(t *testing.T) {
 		t.Errorf("status = %d, want 404", resp.StatusCode)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testHang)
 	defer cancel()
 	if err := s.Shutdown(ctx); err != nil {
 		t.Fatalf("Shutdown: %v", err)
@@ -65,7 +65,7 @@ func TestServeAndShutdown(t *testing.T) {
 		if err != http.ErrServerClosed {
 			t.Errorf("Serve returned %v, want ErrServerClosed", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(testHang):
 		t.Fatal("Serve did not return after Shutdown")
 	}
 }
@@ -113,7 +113,7 @@ func TestShutdownWaitsForStreamConnections(t *testing.T) {
 	}
 	go func() { _ = s.Serve(ln) }()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testHang)
 	defer cancel()
 	wsURL := "ws://" + ln.Addr().String() + "/api/v1/stream/bulk/inst"
 	conn, _, err := websocket.Dial(ctx, wsURL, nil)
@@ -124,7 +124,7 @@ func TestShutdownWaitsForStreamConnections(t *testing.T) {
 
 	select {
 	case <-serving:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testHang):
 		t.Fatal("ServeConn was never called")
 	}
 
@@ -161,7 +161,7 @@ func TestStreamConnRoundTrip(t *testing.T) {
 	srv := httptest.NewServer(s.Handler())
 	defer srv.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testHang)
 	defer cancel()
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/v1/stream/echo/inst"
 	conn, _, err := websocket.Dial(ctx, wsURL, nil)
@@ -200,7 +200,7 @@ func TestStreamUpgradeRejectsCrossOrigin(t *testing.T) {
 	srv := httptest.NewServer(s.Handler())
 	defer srv.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testHang)
 	defer cancel()
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/v1/stream/guard/inst"
 	_, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
@@ -229,7 +229,7 @@ func TestStreamUpgradeRejectsCrossOrigin(t *testing.T) {
 	defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
 	select {
 	case <-ok:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testHang):
 		t.Error("ServeConn was not called for an allow-listed origin")
 	}
 }
