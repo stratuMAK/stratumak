@@ -172,10 +172,12 @@ func TestTapping_SequencerDefersPauseAndStep(t *testing.T) {
 			}
 			close(gate.release)
 
-			waitUntil(t, "the cycle to finish under the "+mode, func() bool {
-				return strings.Contains(events(), "tap=0")
+			// The sequencer blocks on the pause the first time it checks
+			// outside the cycle; from then on nothing behind it can run
+			// before the resume.
+			waitUntil(t, "the sequencer to stop on the "+mode, func() bool {
+				return task.seqParks.Load() == 1
 			})
-			time.Sleep(100 * time.Millisecond) // "after" must not come
 			if got := events(); !strings.Contains(got, "line reversal tap=0") || strings.Contains(got, "after") {
 				t.Fatalf("events %q: want the whole cycle and nothing after it", got)
 			}
@@ -191,7 +193,7 @@ func TestTapping_SequencerDefersPauseAndStep(t *testing.T) {
 
 func waitUntil(t *testing.T, what string, pred func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(condHang)
 	for !pred() {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s", what)

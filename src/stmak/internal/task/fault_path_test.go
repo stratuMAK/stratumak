@@ -178,7 +178,7 @@ func TestSeqFaultExit_StopsMachineWithExecErrorReason(t *testing.T) {
 
 	select {
 	case <-seqDone:
-	case <-time.After(2 * time.Second):
+	case <-time.After(condHang):
 		t.Fatal("sequencer did not exit on the injected motion fault")
 	}
 
@@ -318,7 +318,7 @@ func TestModeSwitch_LeavesSpindleIOCoolantAlone(t *testing.T) {
 		if err := task.MDI(cmd); err != nil {
 			t.Fatalf("MDI %q: %v", cmd, err)
 		}
-		if !waitForCond(5*time.Second, func() bool {
+		if !waitForCond(func() bool {
 			task.mu.Lock()
 			defer task.mu.Unlock()
 			return task.interpState == InterpIdle && task.mode == ModeManual
@@ -450,7 +450,7 @@ func TestSeqFault_RecoversInterpWithoutProducer(t *testing.T) {
 		t.Fatalf("EnqueueCmd: %v", err)
 	}
 
-	if !waitForCond(2*time.Second, func() bool { return ri.abortCalls.Load() > 0 }) {
+	if !waitForCond(func() bool { return ri.abortCalls.Load() > 0 }) {
 		t.Fatal("sequencer fault must run interp on_abort even with no live producer")
 	}
 	if got := ri.abortReason.Load(); got != int64(emcAbortTaskExecError) {
@@ -458,7 +458,7 @@ func TestSeqFault_RecoversInterpWithoutProducer(t *testing.T) {
 	}
 	// Recovery restarts the sequencer (with the terminal ExecError latched), so
 	// the next command does not fail on a dead queue.
-	if !waitForCond(2*time.Second, func() bool { return task.SeqRunning() }) {
+	if !waitForCond(func() bool { return task.SeqRunning() }) {
 		t.Fatal("recoverSeqFault must restart the sequencer")
 	}
 	task.mu.Lock()
@@ -509,14 +509,14 @@ func TestMDI_UnderLatchedErrorClearsIt(t *testing.T) {
 	if err := task.EnqueueCmd(&LinearMoveCmd{ID: 1}); err != nil {
 		t.Fatalf("EnqueueCmd: %v", err)
 	}
-	if !waitForCond(2*time.Second, func() bool {
+	if !waitForCond(func() bool {
 		task.mu.Lock()
 		defer task.mu.Unlock()
 		return task.execState == ExecError && !task.seqFaulted
 	}) {
 		t.Fatal("fault + recovery did not complete")
 	}
-	if !waitForCond(2*time.Second, task.SeqRunning) {
+	if !waitForCond(task.SeqRunning) {
 		t.Fatal("sequencer not restarted after fault")
 	}
 
@@ -526,7 +526,7 @@ func TestMDI_UnderLatchedErrorClearsIt(t *testing.T) {
 	if err := task.MDI("g0 x1"); err != nil {
 		t.Fatalf("MDI under latched error rejected: %v", err)
 	}
-	if !waitForCond(2*time.Second, func() bool {
+	if !waitForCond(func() bool {
 		task.mu.Lock()
 		defer task.mu.Unlock()
 		return task.interpState == InterpIdle && task.execState == ExecDone
@@ -541,7 +541,7 @@ func TestMDI_UnderLatchedErrorClearsIt(t *testing.T) {
 	if err := task.MDI("g0 x0"); err != nil {
 		t.Fatalf("second MDI rejected — task wedged: %v", err)
 	}
-	if !waitForCond(2*time.Second, func() bool {
+	if !waitForCond(func() bool {
 		task.mu.Lock()
 		defer task.mu.Unlock()
 		return task.interpState == InterpIdle

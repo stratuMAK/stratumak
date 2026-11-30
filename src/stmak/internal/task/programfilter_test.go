@@ -61,9 +61,36 @@ func writeSource(t *testing.T, dir, name, content string) string {
 	return p
 }
 
+// gated is a filter script that waits for the test to open its gate
+// (openGate) before it does anything: the test decides when the conversion
+// can finish, instead of racing a sleep in the script.
+const gated = `G="$(dirname "$0")/gate"; while [ ! -e "$G" ]; do sleep 0.01; done; `
+
+// openGate lets a gated filter script go on.
+func openGate(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, "gate"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// waitFilterGone waits until the filter goroutine has ended: from then on
+// nothing it could publish is still to come, so what the status shows is
+// final.
+func waitFilterGone(t *testing.T, task *Task) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { task.filterWG.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(condHang):
+		t.Fatal("the filter goroutine never ended")
+	}
+}
+
 func waitFilterDone(t *testing.T, task *Task) {
 	t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
+	deadline := time.Now().Add(condHang)
 	for time.Now().Before(deadline) {
 		task.mu.Lock()
 		filtering := task.filtering
@@ -77,22 +104,30 @@ func waitFilterDone(t *testing.T, task *Task) {
 }
 
 func TestProgramOpenFiltersWithoutBlocking(t *testing.T) {
-	task, dir := filterTask(t, "sleep 0.4; echo 'FILTER_PROGRESS=50' >&2; echo 'G21'; echo 'M2'\n")
+	task, dir := filterTask(t, gated+"echo 'FILTER_PROGRESS=50' >&2; echo 'G21'; echo 'M2'\n")
 	src := writeSource(t, dir, "shape.tst", "not gcode\n")
 
-	start := time.Now()
-	if err := task.ProgramOpen(src); err != nil {
-		t.Fatalf("ProgramOpen: %v", err)
-	}
 	// The command returns while the conversion is still running: a real
-	// filter takes minutes, and every client would be frozen for it.
-	if elapsed := time.Since(start); elapsed > 300*time.Millisecond {
-		t.Errorf("ProgramOpen blocked for %v; it must return while filtering", elapsed)
+	// filter takes minutes, and every client would be frozen for it. The
+	// conversion cannot finish before the gate opens, so a ProgramOpen that
+	// waited for it would never return.
+	opened := make(chan error, 1)
+	go func() { opened <- task.ProgramOpen(src) }()
+	select {
+	case err := <-opened:
+		if err != nil {
+			t.Fatalf("ProgramOpen: %v", err)
+		}
+	case <-time.After(condHang):
+		openGate(t, dir)
+		t.Fatal("ProgramOpen blocked on the running filter")
 	}
 	stat := task.BuildStat()
 	if !stat.Task.Filtering {
 		t.Error("stat does not report that a filter is running")
 	}
+
+	openGate(t, dir)
 
 	waitFilterDone(t, task)
 	stat = task.BuildStat()
@@ -248,13 +283,12 @@ func TestFilteredOutputIsolatedPerInstance(t *testing.T) {
 
 // Abort means everything in progress stops, and a filter can run for minutes.
 //
-// The fixture script must stay FAST: the nothing-published assertion below is
-// only falsifiable if an un-cancelled filter would have finished (and so
-// published) inside the observation window. With a slow script the assertion
-// passes no matter how broken the cancellation is, because the filter is
-// still mid-sleep when the check runs.
+// The nothing-published assertion below is falsifiable because the script is
+// let run to its end (the gate opens after the abort) and the filter
+// goroutine is joined before the check: an un-cancelled filter would have
+// published by then.
 func TestAbortCancelsFiltering(t *testing.T) {
-	task, dir := filterTask(t, "sleep 0.4; echo 'M2'\n")
+	task, dir := filterTask(t, gated+"echo 'M2'\n")
 	src := writeSource(t, dir, "slow.tst", "junk\n")
 	if err := task.ProgramOpen(src); err != nil {
 		t.Fatalf("ProgramOpen: %v", err)
@@ -275,8 +309,11 @@ func TestAbortCancelsFiltering(t *testing.T) {
 		t.Errorf("abort took %v to stop the filter", elapsed)
 	}
 	// Nothing may be published afterwards: the operator asked for it to stop.
-	// 900ms comfortably covers the script's 0.4s runtime.
-	time.Sleep(900 * time.Millisecond)
+	// The gate opens, so a script the abort did not end runs to its end, and
+	// the goroutine is gone before the check: whatever it would publish is
+	// in.
+	openGate(t, dir)
+	waitFilterGone(t, task)
 	if stat := task.BuildStat(); contains(stat.Task.SourceFile, "slow.tst") {
 		t.Error("a cancelled filter still published its program")
 	}
@@ -284,12 +321,12 @@ func TestAbortCancelsFiltering(t *testing.T) {
 
 // A plain (unfiltered) open issued while a filter is in flight supersedes the
 // conversion: its result must never be published over the program the
-// operator asked for afterwards. The filter script here is fast enough to
-// finish inside the observation window, so if neither the cancellation nor
-// the generation check worked, the stale publish WOULD happen and the test
-// fails — do not slow the script down.
+// operator asked for afterwards. The script is let run to its end (the gate
+// opens) and the filter goroutine is joined before the check, so if neither
+// the cancellation nor the generation check worked, the stale publish WOULD
+// have happened and the test fails.
 func TestPlainOpenSupersedesFiltering(t *testing.T) {
-	task, dir := filterTask(t, "sleep 0.3; echo 'M2'\n")
+	task, dir := filterTask(t, gated+"echo 'M2'\n")
 	src := writeSource(t, dir, "slow.tst", "junk\n")
 	if err := task.ProgramOpen(src); err != nil {
 		t.Fatalf("ProgramOpen(filtered): %v", err)
@@ -313,9 +350,11 @@ func TestPlainOpenSupersedesFiltering(t *testing.T) {
 		t.Fatalf("file = %q, want the plain program %q", stat.Task.File, plain)
 	}
 
-	// Give the superseded conversion time to reach the point where it would
-	// have published its result.
-	time.Sleep(800 * time.Millisecond)
+	// The superseded conversion runs to the point where it would publish its
+	// result -- the gate opens, so it gets there unless it was ended -- and
+	// its goroutine is gone before the check.
+	openGate(t, dir)
+	waitFilterGone(t, task)
 	stat = task.BuildStat()
 	if stat.Task.File != pathres.Canonical(plain) {
 		t.Errorf("file became %q after the superseded filter finished, want %q",
@@ -327,7 +366,9 @@ func TestPlainOpenSupersedesFiltering(t *testing.T) {
 }
 
 func TestSecondOpenWhileFilteringRejected(t *testing.T) {
-	task, dir := filterTask(t, "sleep 2; echo 'M2'\n")
+	// Gated: the first filter is still running at the second open, however
+	// slow the host. Shutdown ends it (the cancel kills its process group).
+	task, dir := filterTask(t, gated+"echo 'M2'\n")
 	first := writeSource(t, dir, "one.tst", "junk\n")
 	second := writeSource(t, dir, "two.tst", "junk\n")
 

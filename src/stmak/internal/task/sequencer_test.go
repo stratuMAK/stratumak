@@ -128,8 +128,11 @@ func TestSequencer_AbortClearsQueue(t *testing.T) {
 		}
 	}
 
-	// Give sequencer time to start waiting
-	time.Sleep(5 * time.Millisecond)
+	// The sequencer is at the wait: out of position, it stays there until the
+	// abort, so seeing it once is enough.
+	if !waitForCond(func() bool { return execStateIs(task, ExecWaitingForMotion) }) {
+		t.Fatal("the sequencer never reached the motion wait")
+	}
 
 	// Abort via the user-facing command: it signals (AbortSequencer), joins
 	// the old goroutine, and — per the aborter-owns-terminal-state contract —
@@ -217,8 +220,13 @@ func TestSequencer_WaitForMotion(t *testing.T) {
 		}
 	}
 
-	// Sequencer should be stuck waiting for motion
-	time.Sleep(5 * time.Millisecond)
+	// The sequencer reaches the wait and stays there while out of position;
+	// the move queued behind it cannot have gone out. (The state is read
+	// under the task lock, which orders the sequencer's writes to mot before
+	// this read.)
+	if !waitForCond(func() bool { return execStateIs(task, ExecWaitingForMotion) }) {
+		t.Fatal("the sequencer never reached the motion wait")
+	}
 	if len(mot.calls) != 0 {
 		t.Fatalf("expected 0 calls while waiting, got %v", mot.calls)
 	}
@@ -258,12 +266,12 @@ func TestPreconditionDrainsBeforeCommand(t *testing.T) {
 	if err := task.EnqueueCmd(&DwellCmd{Seconds: 0}); err != nil { // Precondition drains first
 		t.Fatalf("enqueue dwell: %v", err)
 	}
-	time.Sleep(3 * time.Millisecond)
-	task.mu.Lock()
-	exec := task.execState
-	task.mu.Unlock()
-	if exec != ExecWaitingForMotion {
-		t.Fatalf("dwell ran before motion drained: execState=%d want ExecWaitingForMotion", exec)
+	// Out of position, the precondition holds the dwell at the motion wait
+	// until the drain, and the state stays there. (A new task starts in
+	// ExecDone, so a dwell that ran first is told apart only by never getting
+	// here: the hang guard ends that case.)
+	if !waitForCond(func() bool { return execStateIs(task, ExecWaitingForMotion) }) {
+		t.Fatal("dwell ran before motion drained: execState never showed the motion wait")
 	}
 	stat.inPosition.Store(true) // motion drains → dwell proceeds
 	task.DrainQueue()
@@ -331,9 +339,13 @@ func TestEnqueueCmd_NotRunning(t *testing.T) {
 type abortingStatus struct {
 	mockStatus
 	depth atomic.Int32
+	reads atomic.Int32 // GetQueueDepth calls
 }
 
-func (m *abortingStatus) GetQueueDepth() (int32, error) { return m.depth.Load(), nil }
+func (m *abortingStatus) GetQueueDepth() (int32, error) {
+	m.reads.Add(1)
+	return m.depth.Load(), nil
+}
 
 // A motion command right after an abort used to reach the TP while it was
 // still decelerating, and the TP refused it ("TP is aborting"): the move was
@@ -351,10 +363,15 @@ func TestWaitTPAbortDone_HoldsMotionUntilAbortRunsOut(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- task.waitTPAbortDone() }()
 
+	// The wait has looked at the queue several times and found it busy: it
+	// must still be waiting.
+	if !waitForCond(func() bool { return st.reads.Load() >= 5 }) {
+		t.Fatal("waitTPAbortDone never read the queue depth")
+	}
 	select {
 	case err := <-done:
 		t.Fatalf("returned (%v) while the TP still held the aborted segments", err)
-	case <-time.After(5 * task.pollInterval()):
+	default:
 	}
 
 	st.depth.Store(0)
@@ -363,7 +380,7 @@ func TestWaitTPAbortDone_HoldsMotionUntilAbortRunsOut(t *testing.T) {
 		if err != nil {
 			t.Fatalf("waitTPAbortDone: %v", err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(condHang):
 		t.Fatal("did not return after the TP queue emptied")
 	}
 	if task.tpAbortPending.Load() {
@@ -394,7 +411,7 @@ func TestWaitTPAbortDone_Abortable(t *testing.T) {
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("got %v, want context.Canceled", err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(condHang):
 		t.Fatal("did not give way to the sequencer abort")
 	}
 }

@@ -125,16 +125,17 @@ func newMDITask(t *testing.T, fi *fakeInterp) *Task {
 	return task
 }
 
-// waitIdle polls until the interpreter reports idle or the deadline expires.
-func waitIdle(t *testing.T, task *Task, timeout time.Duration) {
+// waitIdle waits until the interpreter reports idle with nothing queued (the
+// hang guard of waitForCond bounds it).
+func waitIdle(t *testing.T, task *Task) {
 	t.Helper()
-	ok := waitForCond(timeout, func() bool {
+	ok := waitForCond(func() bool {
 		task.mu.Lock()
 		defer task.mu.Unlock()
 		return task.interpState == InterpIdle && len(task.mdiQueue) == 0 && task.taskCommand == ""
 	})
 	if !ok {
-		t.Fatalf("task did not become idle within %v", timeout)
+		t.Fatalf("task did not become idle within %v", condHang)
 	}
 }
 
@@ -174,7 +175,7 @@ func TestMDIChain_ExpandsPastQueueSize(t *testing.T) {
 		t.Fatalf("expected second MDI to be queued, mdiQueue len = %d", queued)
 	}
 
-	waitIdle(t, task, 5*time.Second)
+	waitIdle(t, task)
 }
 
 // TestAbort_UnblocksBackpressuredMDI: an MDI holding cmdMu and blocked in
@@ -198,16 +199,15 @@ func TestAbort_UnblocksBackpressuredMDI(t *testing.T) {
 	mdiDone := make(chan error, 1)
 	go func() { mdiDone <- task.MDI("wedge") }()
 
-	// Wait until the producer is actually blocked (queue full).
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
+	// Wait until the queue is full: the producer's next send blocks, and the
+	// abort below has to unblock it. Without this the abort could come first
+	// and the case would prove nothing.
+	if !waitForCond(func() bool {
 		task.mu.Lock()
-		full := t != nil && len(task.interpQueue) >= interpQueueSize
-		task.mu.Unlock()
-		if full {
-			break
-		}
-		time.Sleep(time.Millisecond)
+		defer task.mu.Unlock()
+		return len(task.interpQueue) >= interpQueueSize
+	}) {
+		t.Fatal("the MDI producer never filled the queue")
 	}
 
 	abortDone := make(chan struct{})
@@ -215,12 +215,12 @@ func TestAbort_UnblocksBackpressuredMDI(t *testing.T) {
 
 	select {
 	case <-abortDone:
-	case <-time.After(5 * time.Second):
+	case <-time.After(condHang):
 		t.Fatal("Abort did not complete — signal phase failed to unblock the MDI producer")
 	}
 	select {
 	case <-mdiDone:
-	case <-time.After(5 * time.Second):
+	case <-time.After(condHang):
 		t.Fatal("MDI did not return after abort")
 	}
 }
@@ -270,7 +270,7 @@ func TestAutoRun_RejectedWhileRunning(t *testing.T) {
 	}
 
 	releaseRun()
-	waitIdle(t, task, 5*time.Second)
+	waitIdle(t, task)
 	task.StopSequencer()
 }
 
@@ -315,25 +315,22 @@ func TestConcurrentCommandStorm(t *testing.T) {
 	}
 	task := newMDITask(t, fi)
 
-	stop := make(chan struct{})
+	// Each caller runs a fixed number of times, so what the case exercises
+	// does not shrink with a loaded host the way a wall-clock duration does.
+	const rounds = 300
 	var wg sync.WaitGroup
 	run := func(fn func()) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for {
-				select {
-				case <-stop:
-					return
-				default:
-					fn()
-				}
+			for range rounds {
+				fn()
 			}
 		}()
 	}
 
 	run(func() { _ = task.MDI("G0 X1") })
-	run(func() { _ = task.Abort(); time.Sleep(time.Millisecond) })
+	run(func() { _ = task.Abort() })
 	run(func() { _ = task.BuildStat() })
 	run(func() { _ = task.BuildStat() }) // second stat reader (WS + poslog)
 	run(func() { _ = task.AutoCommand(AutoPause, 0); _ = task.AutoCommand(AutoResume, 0) })
@@ -341,13 +338,11 @@ func TestConcurrentCommandStorm(t *testing.T) {
 	run(func() { _ = task.SetOptionalStop(true); _ = task.SetOptionalStop(false) })
 	run(func() { _ = task.Flood(true); _ = task.Flood(false) })
 
-	time.Sleep(500 * time.Millisecond)
-	close(stop)
 	wg.Wait()
 
 	// The machine must still be operable afterwards.
 	_ = task.Abort()
-	waitIdle(t, task, 5*time.Second)
+	waitIdle(t, task)
 }
 
 // TestPreflight_RejectsWithoutCmdMu: a command that cannot pass its guards
@@ -377,7 +372,7 @@ func TestPreflight_RejectsWithoutCmdMu(t *testing.T) {
 			if err == nil {
 				t.Errorf("%s: expected guard rejection, got nil", name)
 			}
-		case <-time.After(2 * time.Second):
+		case <-time.After(condHang):
 			t.Fatalf("%s: blocked on cmdMu instead of failing its preflight", name)
 		}
 	}
@@ -401,7 +396,7 @@ func TestProgramOpen_BusyRejectDoesNotDeadlock(t *testing.T) {
 		if !errors.Is(err, ErrBusy) {
 			t.Fatalf("want ErrBusy, got %v", err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(condHang):
 		t.Fatal("ProgramOpen deadlocked on the busy-reject operator message")
 	}
 }

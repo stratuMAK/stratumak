@@ -213,7 +213,7 @@ func TestSetState_EstopWhileEstoppedKeepsSequencerAlive(t *testing.T) {
 		t.Fatalf("EnqueueCmd after estop-while-estopped + recovery failed: %v "+
 			"(the second estop killed the sequencer and it was never restarted)", err)
 	}
-	if !waitForCond(2*time.Second, func() bool { return mot.lineCount() == 1 }) {
+	if !waitForCond(func() bool { return mot.lineCount() == 1 }) {
 		t.Fatalf("queued move never dispatched after recovery — sequencer dead (dispatched %d)", mot.lineCount())
 	}
 }
@@ -256,7 +256,7 @@ func TestMDI_InterpErrorAbortsMotionAndFaults(t *testing.T) {
 	if err := task.MDI("o<x> call"); err == nil {
 		t.Fatal("MDI with an interpreter error returned nil, want an error")
 	}
-	if !waitForCond(2*time.Second, func() bool { return mot.hasCall("Abort") }) {
+	if !waitForCond(func() bool { return mot.hasCall("Abort") }) {
 		t.Fatal("MDI interpreter error did not abort in-flight motion (C1)")
 	}
 	task.mu.Lock()

@@ -158,7 +158,7 @@ func TestMcodeHandlerNoResultCrosstalk(t *testing.T) {
 				// "worker busy" -- Submit rejected the job outright.
 				busy++
 			}
-		case <-time.After(5 * time.Second):
+		case <-time.After(condHang):
 			t.Fatalf("WEDGE at iteration %d: Execute never observed completion "+
 				"(worker idle with nothing left to run)", i)
 		}

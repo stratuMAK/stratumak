@@ -118,23 +118,30 @@ func (m *monitor) loop() {
 		case <-m.stopCh:
 			return
 		case <-ticker.C:
-			m.checkEstop()
-			// One motion-status read per tick, shared by the three checks: a
-			// GetStatus is a full shared-memory copy + cgo conversion of the
-			// entire motion status, and per-check reads tripled that cost while
-			// letting the checks disagree about liveness within one tick.
-			if m.task.status != nil {
-				ms, err := m.task.status.GetStatus()
-				m.checkCommWatchdog(err)
-				m.checkMotionEnabled(ms, err)
-				m.checkMotionErrors(ms, err)
-			}
-			m.checkJogWatchdog()
-			if m.inihal != nil {
-				if err := m.inihal.check(m.mc); err != nil {
-					m.task.logger.Warn("inihal parameter push failed", "err", err)
-				}
-			}
+			m.tick()
+		}
+	}
+}
+
+// tick is one pass of the safety loop. Every reaction it starts is complete
+// when it returns: the stops run their whole teardown here (errorStop,
+// checkEstop), so a caller that ticks by hand sees the outcome at once.
+func (m *monitor) tick() {
+	m.checkEstop()
+	// One motion-status read per tick, shared by the three checks: a
+	// GetStatus is a full shared-memory copy + cgo conversion of the entire
+	// motion status, and per-check reads tripled that cost while letting the
+	// checks disagree about liveness within one tick.
+	if m.task.status != nil {
+		ms, err := m.task.status.GetStatus()
+		m.checkCommWatchdog(err)
+		m.checkMotionEnabled(ms, err)
+		m.checkMotionErrors(ms, err)
+	}
+	m.checkJogWatchdog()
+	if m.inihal != nil {
+		if err := m.inihal.check(m.mc); err != nil {
+			m.task.logger.Warn("inihal parameter push failed", "err", err)
 		}
 	}
 }
@@ -156,10 +163,15 @@ func (m *monitor) haluiLoop() {
 		case <-m.stopCh:
 			return
 		case <-ticker.C:
-			m.halui.check(m.task)
-			m.halui.updateOutputs(m.task)
+			m.haluiTick()
 		}
 	}
+}
+
+// haluiTick is one pass of the halui loop: scan the pins, dispatch, mirror.
+func (m *monitor) haluiTick() {
+	m.halui.check(m.task)
+	m.halui.updateOutputs(m.task)
 }
 
 // checkEstop polls the IO controller for external estop.
