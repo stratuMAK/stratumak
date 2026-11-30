@@ -18,8 +18,8 @@ slot at all.
 """
 
 import os
+import re
 import subprocess
-import time
 
 import gmi
 import stmak_test
@@ -122,10 +122,21 @@ pin_set("logburst.level", LEVEL_DEBUG)
 pin_set("logburst.fire", 1)
 stmak_test.wait_until(lambda: bursts_fired().endswith("= 2"), "the DEBUG burst to fire")
 pin_set("logburst.fire", 0)
-# Give the drain more than its poll interval to report, were there anything.
-time.sleep(1.0)
+# The ring is drained in order. A one-line INFO burst after it is written to
+# the log once the drain has taken everything before it; a second one, once
+# the drain has also finished the pass that took the first -- so a report of
+# drops the DEBUG burst caused would be in the log by then, whichever way
+# round a pass writes its report and its messages.
+pin_set("logburst.count", 1)
+pin_set("logburst.level", LEVEL_INFO)
+for n in (3, 4):
+    pin_set("logburst.fire", 1)
+    stmak_test.wait_until(lambda: bursts_fired().endswith("= %d" % n), "marker burst %d to fire" % n)
+    pin_set("logburst.fire", 0)
+    stmak_test.wait_until(lambda: len(re.findall(r"burst 0 of 1\b", server_log())) >= n - 2,
+                          "marker burst %d to reach the log" % n)
 assert len(reports()) == before, \
     "a DEBUG burst took ring slots: %r" % (reports()[before:],)
-assert server_log().count("burst 0 of") == 1, "DEBUG burst lines reached the log"
+assert server_log().count("burst 0 of %d" % BURST) == 1, "DEBUG burst lines reached the log"
 print("DEBUG burst of %d cost nothing" % BURST)
 print("PASS")

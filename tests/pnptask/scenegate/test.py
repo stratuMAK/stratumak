@@ -24,10 +24,15 @@ m.set("scene-hold", True)
 m.start_job(10, 22, deadzone=OPEN)
 m.wait_gripper(0, True)      # the pick at the tray: that leg is clear of the plate
 m.wait_still()
+# The lock is counted in the servo thread (pnptask.hal), so a grant that
+# comes and goes between two looks is still seen; with the hold up nothing
+# may take it. A leg that did not wait would take the lock in the first
+# cycles after the pick, well inside these 30.
+grants = m.scene_grants()
 m.cycles(30)
 s = m.snapshot()
 pnpdrv.check(s["busy"] and s["start-job"], "the job waits at the gate, still running")
-pnpdrv.check(not s["scene-busy"], "scene-busy stays low while the leg waits")
+pnpdrv.check_eq(m.scene_grants(), grants, "the lock is not taken while the leg waits")
 pnpdrv.check(not s["proc.22.has-material"], "nothing reached the station")
 at = (s["picker.0.pos-x"], s["picker.0.pos-y"])
 m.cycles(30)
@@ -76,9 +81,11 @@ pnpdrv.check(not s["proc.22.has-material"], "the part was taken out of the stati
 m.start_job(10, 22, deadzone=OPEN)
 m.wait_gripper(0, True)      # the pick at the tray, clear of the plate
 m.wait_still()
+grants = m.scene_grants()    # counted: a lock taken and given back is seen
 m.cycles(30)
 s = m.snapshot()
-pnpdrv.check(s["busy"] and not s["scene-busy"], "the next leg into the region waits at the gate")
+pnpdrv.check(s["busy"], "the next leg into the region waits at the gate")
+pnpdrv.check_eq(m.scene_grants(), grants, "the lock is not taken under the hold")
 pnpdrv.check(not s["proc.22.has-material"], "nothing reached the station under the hold")
 m.set("scene-hold", False)
 pnpdrv.check_eq(m.await_job(), 0, "the leg in goes once the scene is free")

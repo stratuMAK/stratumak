@@ -16,3 +16,16 @@ net j2-loop joint.2.motor-pos-cmd => joint.2.motor-pos-fb
 net estop-loop       iocontrol.user-enable-out iocontrol.emc-enable-in
 net tool-prep-loop   iocontrol.tool-prepare    iocontrol.tool-prepared
 net tool-change-loop iocontrol.tool-change     iocontrol.tool-changed
+
+# Test instruments, counted in the servo thread: rh.cycles counts every other
+# servo cycle (charge_pump toggles once per cycle, updown counts its rising
+# edges), rh.homings counts each time joint 1 starts homing. A window of the
+# test is then servo cycles, and a homing that starts and is not done yet --
+# or is over again -- still counts.
+load charge_pump <rh.tick>
+load updown <rh.cycles,rh.homings>
+addf rh.tick    servo-thread
+addf rh.cycles  servo-thread
+addf rh.homings servo-thread
+net rh-tick    rh.tick.out     => rh.cycles.countup
+net rh-homing1 joint.1.homing  => rh.homings.countup

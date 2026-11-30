@@ -64,15 +64,22 @@ while True:
         fail("joint 1 never reported its drive's homing error")
     time.sleep(0.01)
 
-# Joint 0's turn would come now.  Its drive seeks at 20 mm/s: one second is
-# the whole homing run, several times over.
-deadline = time.monotonic() + 1.0 * stmak_test.scale()
-while time.monotonic() < deadline:
-    s.poll()
-    if s.joint[0]["homing"] or s.homed[0]:
-        fail("joint 0 was homed behind joint 1, which failed (homing=%d homed=%d)"
-             % (s.joint[0]["homing"], s.homed[0]))
-    time.sleep(0.02)
+# Joint 0's turn would come now, in the servo cycles right after joint 1's
+# failure. 1000 of them (a second of servo time, the whole homing run at the
+# drive's 20 mm/s several times over), counted in the servo thread however
+# the host schedules this script; a start of joint 0's homing is counted
+# there too, done or not.
+homings0 = getp("sf.homings0.count")
+cycles = getp("sf.cycles.count")
+deadline = time.monotonic() + 60.0 * stmak_test.scale()  # a hang guard
+while getp("sf.cycles.count") - cycles < 500:
+    if time.monotonic() > deadline:
+        fail("the servo thread stopped cycling")
+    time.sleep(0.01)
+s.poll()
+if getp("sf.homings0.count") != homings0 or s.homed[0]:
+    fail("joint 0 was homed behind joint 1, which failed (homing starts %d, homed=%d)"
+         % (getp("sf.homings0.count") - homings0, s.homed[0]))
 if s.homed[1]:
     fail("joint 1 reads homed after its drive reported a homing error")
 moved = getp("simdrv.0.pos-fb") - start0

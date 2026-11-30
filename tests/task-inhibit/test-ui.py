@@ -13,7 +13,6 @@ in flight when program.inhibit rises included.
 """
 
 import subprocess
-import time
 
 import gmi
 import stmak_test
@@ -120,10 +119,9 @@ for auto_cmd, name in ((AUTO_RUN, "run"), (AUTO_STEP, "step")):
         c.wait_complete()
     except Exception:
         pass  # a refused command may surface as an error; the state decides
-    # A program that did start needs a moment to show up as one: polling the
-    # instant after the command would pass whether it was refused or merely
-    # slow off the mark.
-    time.sleep(0.3 * stmak_test.scale())
+    # The command has been processed when wait_complete returns, and a run
+    # or step the task accepts leaves the interpreter idle before it answers
+    # (AutoRun sets READING first): a program that started shows here.
     s.poll()
     if s.interp_state != INTERP_IDLE:
         started = s.interp_state
