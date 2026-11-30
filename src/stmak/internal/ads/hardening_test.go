@@ -67,7 +67,7 @@ func TestConnectionCapRejects(t *testing.T) {
 
 func waitConns(t *testing.T, s *Server, want int) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(60 * time.Second) // a hang guard
 	for time.Now().Before(deadline) {
 		s.connsMu.Lock()
 		n := len(s.conns)

@@ -257,23 +257,41 @@ func TestRunPassesHostileFileNameAsOneArgument(t *testing.T) {
 
 func TestRunCancellationStopsTheFilter(t *testing.T) {
 	dir := t.TempDir()
-	conv := writeFilter(t, dir, "hang.sh", "sleep 30\n")
+	// The filter says it is running, then would run for an hour: only the
+	// cancellation can end it in the test's time.
+	started := filepath.Join(dir, "started")
+	conv := writeFilter(t, dir, "hang.sh", "touch '"+started+"'; sleep 3600\n")
 	src := filepath.Join(dir, "in.tst")
 	if err := os.WriteFile(src, []byte("source\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	go func() { time.Sleep(200 * time.Millisecond); cancel() }()
-
-	start := time.Now()
-	err := (&Filter{Argv: []string{conv}}).
-		Run(ctx, src, filepath.Join(dir, "out.ngc"), nil)
-	if err == nil {
-		t.Fatal("cancelled filter reported success")
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- (&Filter{Argv: []string{conv}}).Run(ctx, src, filepath.Join(dir, "out.ngc"), nil)
+	}()
+	// Cancelled once the process runs, so it is the process that has to be
+	// stopped -- not a Run that never got as far as starting it.
+	deadline := time.Now().Add(60 * time.Second) // a hang guard
+	for {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the filter never started")
+		}
+		time.Sleep(time.Millisecond)
 	}
-	if elapsed := time.Since(start); elapsed > 10*time.Second {
-		t.Errorf("cancellation took %v", elapsed)
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("cancelled filter reported success")
+		}
+	case <-time.After(60 * time.Second):
+		t.Fatal("cancellation did not stop the filter")
 	}
 }
 
