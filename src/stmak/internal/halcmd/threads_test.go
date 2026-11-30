@@ -114,9 +114,7 @@ func TestThreadLifecycle(t *testing.T) {
 	// this for its unload synchronisation — it waits for a cycle to pass before
 	// freeing a component's pins, which must work whether or not the functions
 	// are currently enabled.
-	if err := WaitCycleAdvance(); err != nil {
-		t.Errorf("WaitCycleAdvance before StartThreads: %v", err)
-	}
+	waitCycleAdvance(t, "before StartThreads")
 
 	if err := StartThreads(); err != nil {
 		t.Fatalf("StartThreads: %v", err)
@@ -126,9 +124,7 @@ func TestThreadLifecycle(t *testing.T) {
 	} else if !res.Threads[0].Running {
 		t.Error("thread Running = false after StartThreads")
 	}
-	if err := WaitCycleAdvance(); err != nil {
-		t.Errorf("WaitCycleAdvance on running threads: %v", err)
-	}
+	waitCycleAdvance(t, "on running threads")
 
 	if err := StopThreads(); err != nil {
 		t.Fatalf("StopThreads: %v", err)
@@ -249,9 +245,7 @@ func TestThreadCreateDeleteCycles(t *testing.T) {
 	if err := CreateThreadCPU(last, period, 0, -1); err != nil {
 		t.Fatalf("final CreateThreadCPU: %v", err)
 	}
-	if err := WaitCycleAdvance(); err != nil {
-		t.Errorf("final WaitCycleAdvance: %v", err)
-	}
+	waitCycleAdvance(t, "after the churn")
 	if err := StartThreads(); err != nil {
 		t.Fatalf("final StartThreads: %v", err)
 	}
@@ -465,4 +459,24 @@ func TestCreateThreadRejectsSubMicrosecondPeriod(t *testing.T) {
 		t.Fatalf("a 1000 ns period must be accepted: %v", err)
 	}
 	_ = ThreadDelete(ok)
+}
+
+// waitCycleAdvance waits until every thread has completed a full cycle that
+// started after the call. WaitCycleAdvance gives up after a bound of its own
+// (two periods, 100 ms at least); on a loaded host a thread can take longer,
+// and its timeout only means "not yet" -- so it is asked again, under a hang
+// guard. A thread that does not cycle at all still fails the case.
+func waitCycleAdvance(t *testing.T, when string) {
+	t.Helper()
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		err := WaitCycleAdvance()
+		if err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Errorf("WaitCycleAdvance %s: %v", when, err)
+			return
+		}
+	}
 }

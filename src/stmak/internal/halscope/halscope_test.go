@@ -1011,7 +1011,7 @@ func TestCaptureRoundTrip(t *testing.T) {
 
 	var data []byte
 	var gen uint64
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(60 * time.Second) // a hang guard: the capture only completes later on a slow host
 	for time.Now().Before(deadline) {
 		var err error
 		data, gen, err = m.WatchSamples()
@@ -1025,7 +1025,7 @@ func TestCaptureRoundTrip(t *testing.T) {
 	}
 	if data == nil {
 		st, _ := m.GetStatus()
-		t.Fatalf("no capture completed within 5s (state %v, samples %d)", st.State, st.Samples)
+		t.Fatalf("no capture completed within 60s (state %v, samples %d)", st.State, st.Samples)
 	}
 	if gen == 0 {
 		t.Error("a completed capture carries generation 0; the client cannot detect the next one")

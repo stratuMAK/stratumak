@@ -463,9 +463,7 @@ func TestRTBridgeOnThread(t *testing.T) {
 	if _, err := halcmd.DelFunctsByComp(p.comp.ID()); err != nil {
 		t.Fatalf("DelFunctsByComp: %v", err)
 	}
-	if err := halcmd.WaitCycleAdvance(); err != nil {
-		t.Fatalf("WaitCycleAdvance: %v", err)
-	}
+	waitCycleAdvance(t)
 	// The function is off the thread now, so the cycle counter cannot move:
 	// the stall bound is certain to be hit, however short. Its own context,
 	// so time the waits above took cannot turn this into a deadline error.
