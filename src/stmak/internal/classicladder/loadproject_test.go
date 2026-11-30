@@ -5,6 +5,7 @@ package classicladder
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -71,10 +72,13 @@ func TestLoadProject_WaitsForTheScanInFlight(t *testing.T) {
 		<-done
 	})
 
+	// The load is in the wait for the scan to settle, which it cannot leave
+	// while the scan is in flight: it has not gone ahead.
+	waitInWaitScanSettled(t)
 	select {
 	case <-done:
 		t.Fatal("load went ahead while a scan was in flight")
-	case <-time.After(20 * time.Millisecond):
+	default:
 	}
 	m.setScanningForTest(0)
 	select {
@@ -173,4 +177,21 @@ func replaceOnce(t *testing.T, s, old, new string) string {
 		t.Fatalf("fixture does not contain %q", old)
 	}
 	return strings.Replace(s, old, new, 1)
+}
+
+// waitInWaitScanSettled waits until a goroutine is inside waitScanSettled.
+func waitInWaitScanSettled(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second) // a hang guard
+	for {
+		buf := make([]byte, 1<<20)
+		buf = buf[:runtime.Stack(buf, true)]
+		if strings.Contains(string(buf), "(*classicladder).waitScanSettled") {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the load never reached the wait for the scan to settle")
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
