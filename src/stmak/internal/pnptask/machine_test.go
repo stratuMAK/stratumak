@@ -1185,8 +1185,25 @@ func TestHomeAgainUnhomesFirst(t *testing.T) {
 
 	f.mot.setHomingCycles(200)
 	f.setBit(f.m.pins.home, true)
-	f.eventually("the second home: not homed while it runs", func() bool { return !f.bit("homed") })
-	f.eventually("... and homed again at its end", func() bool { return f.bit("homed") })
+	// homed reads true before the request and at its end; the drop between
+	// is a transient a poll can miss. The call log only grows: coord mode
+	// commanded after the second JointHome is runHoming's last step, taken
+	// only on success.
+	f.eventually("the second home back in coord mode", func() bool {
+		f.mot.mu.Lock()
+		defer f.mot.mu.Unlock()
+		homes := 0
+		for _, c := range f.mot.calls {
+			switch {
+			case c == "JointHome":
+				homes++
+			case c == "SetCoord" && homes == 2:
+				return true
+			}
+		}
+		return false
+	})
+	f.eventually("homed again", func() bool { return f.bit("homed") })
 	if f.bit("error") {
 		t.Errorf("error latched by the second home (error-id %v)", f.get("error-id"))
 	}

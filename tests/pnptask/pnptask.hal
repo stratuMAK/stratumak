@@ -109,6 +109,16 @@ net pnp-inpos       pnp.mot.motion.in-position   => pnp.scene.notinpos.in
 net pnp-notinpos    pnp.scene.notinpos.out       => pnp.scene.busymoving.in1
 net pnp-busymoving  pnp.scene.busymoving.out     => pnp.scene.moving.countup
 
+# Homing instrument (homing): a home request on a homed machine unhomes it
+# before it homes again (D58), and homed is down only while that runs. Counted
+# the same way: drops counts each time homed falls.
+load not    <pnp.home.unhomed>
+load updown <pnp.home.drops>
+addf pnp.home.unhomed servo-thread
+addf pnp.home.drops   servo-thread
+net pnp-homed   pnp.task.homed         => pnp.home.unhomed.in
+net pnp-unhomed pnp.home.unhomed.out   => pnp.home.drops.countup
+
 net pnp-p0-close  pnp.task.picker.0.close    => pnp.sim.0.gripper.close
 net pnp-p0-opened pnp.sim.0.gripper.opened   => pnp.task.picker.0.opened
 net pnp-p0-closed pnp.sim.0.gripper.closed   => pnp.task.picker.0.closed

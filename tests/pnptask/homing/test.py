@@ -9,6 +9,7 @@ to drop auto-enable to ask.
 """
 
 import pnpdrv
+import stmak_test
 
 # Long enough that a jog running at the speed set below would have moved the
 # machine several millimetres — which is what makes "it did not move" mean
@@ -70,14 +71,23 @@ pnpdrv.check(m.get("homed"), "the machine is still homed afterwards")
 # ── homed again (D58) ───────────────────────────────────────────────────────
 # A home request on a homed machine homes it again -- the PLC asks when it
 # doubts the reference -- and leaves it ready for jobs.
+#
+# homed reads true before the request and again at its end, and a request
+# from the pin does not raise busy: neither tells the second home happened.
+# Its unhome does -- homed falls, counted in the servo thread (pnptask.hal) --
+# and after that, homed back up is the end of its motion.
 m.wait_still()
+drops = pnpdrv.raw_get("pnp.home.drops.count")
 m.pulse("home")
-m.cycles(10)
-m.wait(lambda s: s["homed"] and not s["busy"], "homed again")
-pnpdrv.check_eq(m.get("error-id"), 0, "a home request on a homed machine: no error")
+stmak_test.wait_until(lambda: pnpdrv.raw_get("pnp.home.drops.count") > drops,
+                      "the homed machine unhomed for the second home")
+m.wait(lambda s: s["homed"], "homed again")
 m.fill_tray(10, step=0)
 err = m.run_job(10, 20)
 pnpdrv.check_eq(err, 0, "... and a job runs afterwards")
+# The loop takes the job only once the home has returned, and a fault stays
+# latched until error-reset: 0 now covers the second home as well.
+pnpdrv.check_eq(m.get("error-id"), 0, "a home request on a homed machine: no error")
 
 # The jog pins are inert in auto mode (§6.4).
 m.wait_still()

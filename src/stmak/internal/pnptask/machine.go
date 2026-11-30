@@ -1482,7 +1482,7 @@ func (c *control) runHoming() error {
 		if err := c.m.mc.JointUnhome(-1); err != nil {
 			return faultf(errHomingFailed, "unhoming before the home: %v", err)
 		}
-		if err := c.waitUntil(errHomingFailed, motionModeTimeout, "the joints to read unhomed",
+		if err := c.waitUntil(errHomingFailed, c.m.timing.motionMode, "the joints to read unhomed",
 			func() bool { return c.statusOK && !c.anyHomed() }); err != nil {
 			return err
 		}
