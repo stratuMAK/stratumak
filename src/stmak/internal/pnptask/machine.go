@@ -104,11 +104,7 @@ type loopTiming struct {
 	motionEnable time.Duration // motionEnableTimeout
 	motionMode   time.Duration // motionModeTimeout
 	firstFrame   time.Duration // firstFrameTimeout, Start's wait for the first frame
-
-	// testCycle paces the unit tests' stand-in servo thread (rtIO.runRT): the
-	// wall-clock sleep before each cycle the loop runs itself. Unused in
-	// production, where the servo thread runs the cycle function.
-	testCycle time.Duration
+	rtStall      time.Duration // rtStallTimeout
 }
 
 func defaultLoopTiming() loopTiming {
@@ -117,7 +113,7 @@ func defaultLoopTiming() loopTiming {
 		motionEnable: motionEnableTimeout,
 		motionMode:   motionModeTimeout,
 		firstFrame:   firstFrameTimeout,
-		testCycle:    pollInterval,
+		rtStall:      rtStallTimeout,
 	}
 }
 
@@ -691,8 +687,9 @@ func (c *control) noteIdleWork() {
 }
 
 // wait sleeps until the doorbell rings past seenChange. In the unit tests
-// (rtIO.runRT) the loop is the servo thread: it runs the cycle function itself,
-// one cycle per loopTiming.testCycle, until it rings. It reports false on shutdown.
+// (rtIO.runRT) the loop is the servo thread: it runs the cycle function itself
+// until it rings, each run when the test grants it. It reports false on
+// shutdown.
 func (c *control) wait() bool {
 	bell := c.m.rt.bell
 	if run := c.m.rt.runRT; run != nil {
@@ -702,7 +699,6 @@ func (c *control) wait() bool {
 				return false
 			default:
 			}
-			time.Sleep(c.m.timing.testCycle) // a servo cycle of the tests' time
 			run()
 			if ch := bell.Change(); ch != c.seenChange || c.m.rt.wakeEveryCycle {
 				c.seenChange = ch
@@ -710,7 +706,10 @@ func (c *control) wait() bool {
 			}
 		}
 	}
-	ch, err := bell.Wait(c.ctx, c.seenChange, pollInterval, rtStallTimeout)
+	if h := c.m.rt.beforeWait; h != nil {
+		h()
+	}
+	ch, err := bell.Wait(c.ctx, c.seenChange, pollInterval, c.m.timing.rtStall)
 	switch {
 	case c.ctx.Err() != nil:
 		return false

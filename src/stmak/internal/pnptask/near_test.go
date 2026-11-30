@@ -194,7 +194,7 @@ func TestLowMoveOutsideTheWindow(t *testing.T) {
 	f.runJobNear(20, 10, 7, true)
 	f.requireOK("proc -> tray with stay-near")
 	// A step-0 part to pick, one slot (10 mm) along: outside the window.
-	f.sim.inLoop(t, func() { f.m.world.trays[0].slots[1] = 0 })
+	f.m.world.trays[0].slots[1] = 0
 
 	f.runJobNear(10, 20, 0, false)
 	f.requireOK("tray -> proc, the target 10 mm away")
@@ -231,8 +231,9 @@ func TestLowMoveLiftsBeforeOpeningAClosedPicker(t *testing.T) {
 	}
 
 	// The other picker is closed by hand on nothing and stays so (§8).
-	// The output stage belongs to the control goroutine (it commits it).
-	f.sim.inLoop(t, func() { f.m.pins.pickers[1].close.Set(true) })
+	// The output stage belongs to the control loop (it commits it): written
+	// with the loop parked (lockstep).
+	f.m.pins.pickers[1].close.Set(true)
 	f.sampled()
 
 	f.mot.resetCalls()

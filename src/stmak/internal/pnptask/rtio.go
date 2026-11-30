@@ -204,6 +204,10 @@ type rtIO struct {
 	// afterInvoke, when set, runs after every invoke (tests): it hands what
 	// the fake mot provider was fed to the scripted motion.
 	afterInvoke func()
+	// beforeWait, when set, runs on the loop goroutine right before it sleeps
+	// on the doorbell (tests): with the test as the servo thread, it tells
+	// the test the loop is done with every ring so far.
+	beforeWait func()
 
 	// cmds counts the motion commands sent (committedMotion.note).
 	cmds uint32

@@ -617,11 +617,9 @@ func TestHomePulseBetweenTwoSamples(t *testing.T) {
 	f.machineOn()
 	f.mot.resetCalls()
 
-	f.sim.inLoop(t, func() {
-		f.m.pins.home.Set(true)
-		f.m.rt.invoke() // the one servo cycle the pulse lasts
-		f.m.pins.home.Set(false)
-	})
+	f.m.pins.home.Set(true)
+	f.m.rt.invoke() // the one servo cycle the pulse lasts
+	f.m.pins.home.Set(false)
 	f.eventually("homing from a one-cycle pulse", func() bool { return f.mot.called("JointHome") })
 }
 
