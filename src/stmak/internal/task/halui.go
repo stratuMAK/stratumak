@@ -1048,6 +1048,18 @@ func risingEdge(new, old bool) bool {
 	return new && !old
 }
 
+// rose reports a rising edge of pin against *old and records this reading as
+// the new old. One read serves both: reading the pin again to record it --
+// as the checks did -- loses an edge that lands between the two reads (low
+// judged, high recorded), and a pin held high until its effect shows, as a
+// PLC or a test does, then never has one.
+func rose(pin *hal.Pin[bool], old *bool) bool {
+	v := pin.Get()
+	edge := risingEdge(v, *old)
+	*old = v
+	return edge
+}
+
 // exit releases the HAL component. Exit is best-effort teardown; a failure here
 // cannot be recovered from and does not affect correctness of shutdown.
 func (h *halUI) exit() {
@@ -1137,129 +1149,105 @@ func (h *halUI) checkIOPins(t *Task) {
 }
 
 func (h *halUI) checkStateAndMode(t *Task) {
-	if v := h.machineOn.Get(); risingEdge(v, h.old.machineOn) {
+	if rose(h.machineOn, &h.old.machineOn) {
 		_ = t.SetState(int32(StateOn))
 	}
-	h.old.machineOn = h.machineOn.Get()
 
-	if v := h.machineOff.Get(); risingEdge(v, h.old.machineOff) {
+	if rose(h.machineOff, &h.old.machineOff) {
 		_ = t.SetState(int32(StateOff))
 	}
-	h.old.machineOff = h.machineOff.Get()
 
-	if v := h.estopActivate.Get(); risingEdge(v, h.old.estopActivate) {
+	if rose(h.estopActivate, &h.old.estopActivate) {
 		_ = t.SetState(int32(StateEstop))
 	}
-	h.old.estopActivate = h.estopActivate.Get()
 
-	if v := h.estopReset.Get(); risingEdge(v, h.old.estopReset) {
+	if rose(h.estopReset, &h.old.estopReset) {
 		_ = t.SetState(int32(StateEstopReset))
 	}
-	h.old.estopReset = h.estopReset.Get()
 
-	if v := h.modeManual.Get(); risingEdge(v, h.old.modeManual) {
+	if rose(h.modeManual, &h.old.modeManual) {
 		_ = t.SetMode(int32(ModeManual))
 	}
-	h.old.modeManual = h.modeManual.Get()
 
-	if v := h.modeAuto.Get(); risingEdge(v, h.old.modeAuto) {
+	if rose(h.modeAuto, &h.old.modeAuto) {
 		_ = t.SetMode(int32(ModeAuto))
 	}
-	h.old.modeAuto = h.modeAuto.Get()
 
-	if v := h.modeMDI.Get(); risingEdge(v, h.old.modeMDI) {
+	if rose(h.modeMDI, &h.old.modeMDI) {
 		_ = t.SetMode(int32(ModeMDI))
 	}
-	h.old.modeMDI = h.modeMDI.Get()
 
-	if v := h.modeTeleop.Get(); risingEdge(v, h.old.modeTeleop) {
+	if rose(h.modeTeleop, &h.old.modeTeleop) {
 		_ = t.TeleopEnable(true)
 	}
-	h.old.modeTeleop = h.modeTeleop.Get()
 
-	if v := h.modeJoint.Get(); risingEdge(v, h.old.modeJoint) {
+	if rose(h.modeJoint, &h.old.modeJoint) {
 		_ = t.TeleopEnable(false)
 	}
-	h.old.modeJoint = h.modeJoint.Get()
 }
 
 func (h *halUI) checkCoolant(t *Task) {
-	if v := h.mistOn.Get(); risingEdge(v, h.old.mistOn) {
+	if rose(h.mistOn, &h.old.mistOn) {
 		_ = t.Mist(true)
 	}
-	h.old.mistOn = h.mistOn.Get()
 
-	if v := h.mistOff.Get(); risingEdge(v, h.old.mistOff) {
+	if rose(h.mistOff, &h.old.mistOff) {
 		_ = t.Mist(false)
 	}
-	h.old.mistOff = h.mistOff.Get()
 
-	if v := h.floodOn.Get(); risingEdge(v, h.old.floodOn) {
+	if rose(h.floodOn, &h.old.floodOn) {
 		_ = t.Flood(true)
 	}
-	h.old.floodOn = h.floodOn.Get()
 
-	if v := h.floodOff.Get(); risingEdge(v, h.old.floodOff) {
+	if rose(h.floodOff, &h.old.floodOff) {
 		_ = t.Flood(false)
 	}
-	h.old.floodOff = h.floodOff.Get()
 
-	if v := h.lubeOn.Get(); risingEdge(v, h.old.lubeOn) {
+	if rose(h.lubeOn, &h.old.lubeOn) {
 		_ = t.Lube(true)
 	}
-	h.old.lubeOn = h.lubeOn.Get()
 
-	if v := h.lubeOff.Get(); risingEdge(v, h.old.lubeOff) {
+	if rose(h.lubeOff, &h.old.lubeOff) {
 		_ = t.Lube(false)
 	}
-	h.old.lubeOff = h.lubeOff.Get()
 }
 
 func (h *halUI) checkProgram(t *Task) {
-	if v := h.programRun.Get(); risingEdge(v, h.old.programRun) {
+	if rose(h.programRun, &h.old.programRun) {
 		_ = t.AutoCommand(AutoRun, 0)
 	}
-	h.old.programRun = h.programRun.Get()
 
-	if v := h.programPause.Get(); risingEdge(v, h.old.programPause) {
+	if rose(h.programPause, &h.old.programPause) {
 		_ = t.AutoCommand(AutoPause, 0)
 	}
-	h.old.programPause = h.programPause.Get()
 
-	if v := h.programResume.Get(); risingEdge(v, h.old.programResume) {
+	if rose(h.programResume, &h.old.programResume) {
 		_ = t.AutoCommand(AutoResume, 0)
 	}
-	h.old.programResume = h.programResume.Get()
 
-	if v := h.programStep.Get(); risingEdge(v, h.old.programStep) {
+	if rose(h.programStep, &h.old.programStep) {
 		_ = t.AutoCommand(AutoStep, 0)
 	}
-	h.old.programStep = h.programStep.Get()
 
-	if v := h.programStop.Get(); risingEdge(v, h.old.programStop) {
+	if rose(h.programStop, &h.old.programStop) {
 		_ = t.Abort()
 	}
-	h.old.programStop = h.programStop.Get()
 
-	if v := h.programOsOn.Get(); risingEdge(v, h.old.programOsOn) {
+	if rose(h.programOsOn, &h.old.programOsOn) {
 		_ = t.SetOptionalStop(true)
 	}
-	h.old.programOsOn = h.programOsOn.Get()
 
-	if v := h.programOsOff.Get(); risingEdge(v, h.old.programOsOff) {
+	if rose(h.programOsOff, &h.old.programOsOff) {
 		_ = t.SetOptionalStop(false)
 	}
-	h.old.programOsOff = h.programOsOff.Get()
 
-	if v := h.programBdOn.Get(); risingEdge(v, h.old.programBdOn) {
+	if rose(h.programBdOn, &h.old.programBdOn) {
 		_ = t.SetBlockDelete(true)
 	}
-	h.old.programBdOn = h.programBdOn.Get()
 
-	if v := h.programBdOff.Get(); risingEdge(v, h.old.programBdOff) {
+	if rose(h.programBdOff, &h.old.programBdOff) {
 		_ = t.SetBlockDelete(false)
 	}
-	h.old.programBdOff = h.programBdOff.Get()
 }
 
 func (h *halUI) checkOverrides(t *Task) {
@@ -1277,18 +1265,15 @@ func (h *halUI) checkOverrides(t *Task) {
 		}
 		h.old.foCounts = counts
 	}
-	if v := h.foIncrease.Get(); risingEdge(v, h.old.foIncrease) {
+	if rose(h.foIncrease, &h.old.foIncrease) {
 		_ = t.SetFeedOverride(h.foValue.Get() + h.foScale.Get())
 	}
-	h.old.foIncrease = h.foIncrease.Get()
-	if v := h.foDecrease.Get(); risingEdge(v, h.old.foDecrease) {
+	if rose(h.foDecrease, &h.old.foDecrease) {
 		_ = t.SetFeedOverride(h.foValue.Get() - h.foScale.Get())
 	}
-	h.old.foDecrease = h.foDecrease.Get()
-	if v := h.foReset.Get(); risingEdge(v, h.old.foReset) {
+	if rose(h.foReset, &h.old.foReset) {
 		_ = t.SetFeedOverride(1.0)
 	}
-	h.old.foReset = h.foReset.Get()
 
 	// Rapid override encoder
 	counts = h.roCounts.Get()
@@ -1304,18 +1289,15 @@ func (h *halUI) checkOverrides(t *Task) {
 		}
 		h.old.roCounts = counts
 	}
-	if v := h.roIncrease.Get(); risingEdge(v, h.old.roIncrease) {
+	if rose(h.roIncrease, &h.old.roIncrease) {
 		_ = t.SetRapidOverride(h.roValue.Get() + h.roScale.Get())
 	}
-	h.old.roIncrease = h.roIncrease.Get()
-	if v := h.roDecrease.Get(); risingEdge(v, h.old.roDecrease) {
+	if rose(h.roDecrease, &h.old.roDecrease) {
 		_ = t.SetRapidOverride(h.roValue.Get() - h.roScale.Get())
 	}
-	h.old.roDecrease = h.roDecrease.Get()
-	if v := h.roReset.Get(); risingEdge(v, h.old.roReset) {
+	if rose(h.roReset, &h.old.roReset) {
 		_ = t.SetRapidOverride(1.0)
 	}
-	h.old.roReset = h.roReset.Get()
 
 	// Max velocity encoder
 	counts = h.mvCounts.Get()
@@ -1331,14 +1313,12 @@ func (h *halUI) checkOverrides(t *Task) {
 		}
 		h.old.mvCounts = counts
 	}
-	if v := h.mvIncrease.Get(); risingEdge(v, h.old.mvIncrease) {
+	if rose(h.mvIncrease, &h.old.mvIncrease) {
 		_ = t.SetMaxVelocity(h.mvValue.Get() + h.mvScale.Get())
 	}
-	h.old.mvIncrease = h.mvIncrease.Get()
-	if v := h.mvDecrease.Get(); risingEdge(v, h.old.mvDecrease) {
+	if rose(h.mvDecrease, &h.old.mvDecrease) {
 		_ = t.SetMaxVelocity(h.mvValue.Get() - h.mvScale.Get())
 	}
-	h.old.mvDecrease = h.mvDecrease.Get()
 
 	// Jog speed encoder
 	counts = h.jsCounts.Get()
@@ -1354,14 +1334,12 @@ func (h *halUI) checkOverrides(t *Task) {
 		}
 		h.old.jsCounts = counts
 	}
-	if v := h.jsIncrease.Get(); risingEdge(v, h.old.jsIncrease) {
+	if rose(h.jsIncrease, &h.old.jsIncrease) {
 		_ = t.SetJogSpeed(h.jsValue.Get() + h.jsScale.Get())
 	}
-	h.old.jsIncrease = h.jsIncrease.Get()
-	if v := h.jsDecrease.Get(); risingEdge(v, h.old.jsDecrease) {
+	if rose(h.jsDecrease, &h.old.jsDecrease) {
 		_ = t.SetJogSpeed(h.jsValue.Get() - h.jsScale.Get())
 	}
-	h.old.jsDecrease = h.jsDecrease.Get()
 
 	// Angular jog speed encoder
 	counts = h.asCounts.Get()
@@ -1377,14 +1355,12 @@ func (h *halUI) checkOverrides(t *Task) {
 		}
 		h.old.asCounts = counts
 	}
-	if v := h.asIncrease.Get(); risingEdge(v, h.old.asIncrease) {
+	if rose(h.asIncrease, &h.old.asIncrease) {
 		_ = t.SetAjogSpeed(h.asValue.Get() + h.asScale.Get())
 	}
-	h.old.asIncrease = h.asIncrease.Get()
-	if v := h.asDecrease.Get(); risingEdge(v, h.old.asDecrease) {
+	if rose(h.asDecrease, &h.old.asDecrease) {
 		_ = t.SetAjogSpeed(h.asValue.Get() - h.asScale.Get())
 	}
-	h.old.asDecrease = h.asDecrease.Get()
 
 	// Spindle overrides
 	for i := 0; i < h.numSpindles; i++ {
@@ -1401,62 +1377,51 @@ func (h *halUI) checkOverrides(t *Task) {
 			}
 			h.old.soCounts[i] = counts
 		}
-		if v := h.soIncrease[i].Get(); risingEdge(v, h.old.soIncrease[i]) {
+		if rose(h.soIncrease[i], &h.old.soIncrease[i]) {
 			_ = t.SetSpindleOverride(h.soValue[i].Get()+h.soScale[i].Get(), int32(i))
 		}
-		h.old.soIncrease[i] = h.soIncrease[i].Get()
-		if v := h.soDecrease[i].Get(); risingEdge(v, h.old.soDecrease[i]) {
+		if rose(h.soDecrease[i], &h.old.soDecrease[i]) {
 			_ = t.SetSpindleOverride(h.soValue[i].Get()-h.soScale[i].Get(), int32(i))
 		}
-		h.old.soDecrease[i] = h.soDecrease[i].Get()
-		if v := h.soReset[i].Get(); risingEdge(v, h.old.soReset[i]) {
+		if rose(h.soReset[i], &h.old.soReset[i]) {
 			_ = t.SetSpindleOverride(1.0, int32(i))
 		}
-		h.old.soReset[i] = h.soReset[i].Get()
 	}
 }
 
 func (h *halUI) checkSpindles(t *Task) {
 	for i := 0; i < h.numSpindles; i++ {
-		if v := h.spindleStart[i].Get(); risingEdge(v, h.old.spindleStart[i]) {
+		if rose(h.spindleStart[i], &h.old.spindleStart[i]) {
 			_ = t.Spindle(SpindleForward, 0, int32(i), 0)
 		}
-		h.old.spindleStart[i] = h.spindleStart[i].Get()
 
-		if v := h.spindleStop[i].Get(); risingEdge(v, h.old.spindleStop[i]) {
+		if rose(h.spindleStop[i], &h.old.spindleStop[i]) {
 			_ = t.Spindle(SpindleOff, 0, int32(i), 0)
 		}
-		h.old.spindleStop[i] = h.spindleStop[i].Get()
 
-		if v := h.spindleForward[i].Get(); risingEdge(v, h.old.spindleForward[i]) {
+		if rose(h.spindleForward[i], &h.old.spindleForward[i]) {
 			_ = t.Spindle(SpindleForward, 0, int32(i), 0)
 		}
-		h.old.spindleForward[i] = h.spindleForward[i].Get()
 
-		if v := h.spindleReverse[i].Get(); risingEdge(v, h.old.spindleReverse[i]) {
+		if rose(h.spindleReverse[i], &h.old.spindleReverse[i]) {
 			_ = t.Spindle(SpindleReverse, 0, int32(i), 0)
 		}
-		h.old.spindleReverse[i] = h.spindleReverse[i].Get()
 
-		if v := h.spindleIncrease[i].Get(); risingEdge(v, h.old.spindleIncrease[i]) {
+		if rose(h.spindleIncrease[i], &h.old.spindleIncrease[i]) {
 			_ = t.Spindle(SpindleIncrease, 0, int32(i), 0)
 		}
-		h.old.spindleIncrease[i] = h.spindleIncrease[i].Get()
 
-		if v := h.spindleDecrease[i].Get(); risingEdge(v, h.old.spindleDecrease[i]) {
+		if rose(h.spindleDecrease[i], &h.old.spindleDecrease[i]) {
 			_ = t.Spindle(SpindleDecrease, 0, int32(i), 0)
 		}
-		h.old.spindleDecrease[i] = h.spindleDecrease[i].Get()
 
-		if v := h.spindleBrakeOn[i].Get(); risingEdge(v, h.old.spindleBrakeOn[i]) {
+		if rose(h.spindleBrakeOn[i], &h.old.spindleBrakeOn[i]) {
 			_ = t.Brake(true, int32(i))
 		}
-		h.old.spindleBrakeOn[i] = h.spindleBrakeOn[i].Get()
 
-		if v := h.spindleBrakeOff[i].Get(); risingEdge(v, h.old.spindleBrakeOff[i]) {
+		if rose(h.spindleBrakeOff[i], &h.old.spindleBrakeOff[i]) {
 			_ = t.Brake(false, int32(i))
 		}
-		h.old.spindleBrakeOff[i] = h.spindleBrakeOff[i].Get()
 	}
 }
 
@@ -1784,17 +1749,15 @@ func (h *halUI) checkHoming(t *Task) {
 	}
 
 	// Home-all
-	if v := h.homeAll.Get(); risingEdge(v, h.old.homeAll) {
+	if rose(h.homeAll, &h.old.homeAll) {
 		_ = t.Home(-1)
 	}
-	h.old.homeAll = h.homeAll.Get()
 }
 
 func (h *halUI) checkMisc(t *Task) {
-	if v := h.abort.Get(); risingEdge(v, h.old.abort) {
+	if rose(h.abort, &h.old.abort) {
 		_ = t.Abort()
 	}
-	h.old.abort = h.abort.Get()
 }
 
 func (h *halUI) checkMDI(t *Task) {
@@ -1811,42 +1774,35 @@ func (h *halUI) checkMDI(t *Task) {
 
 func (h *halUI) checkMessages(t *Task) {
 	// Legacy notification clear pins (edge-triggered) — ack via message list.
-	if v := h.notificationsClear.Get(); risingEdge(v, h.old.notificationsClear) {
+	if rose(h.notificationsClear, &h.old.notificationsClear) {
 		_ = t.ackAllMessages()
 	}
-	h.old.notificationsClear = h.notificationsClear.Get()
 
-	if v := h.notificationsClearInfo.Get(); risingEdge(v, h.old.notificationsClearInfo) {
+	if rose(h.notificationsClearInfo, &h.old.notificationsClearInfo) {
 		_ = t.ackMessagesByKinds(emcerror.ErrorKind_NML_TEXT, emcerror.ErrorKind_OPERATOR_TEXT,
 			emcerror.ErrorKind_NML_DISPLAY, emcerror.ErrorKind_OPERATOR_DISPLAY)
 	}
-	h.old.notificationsClearInfo = h.notificationsClearInfo.Get()
 
-	if v := h.notificationsClearError.Get(); risingEdge(v, h.old.notificationsClearError) {
+	if rose(h.notificationsClearError, &h.old.notificationsClearError) {
 		_ = t.ackMessagesByKinds(emcerror.ErrorKind_NML_ERROR, emcerror.ErrorKind_OPERATOR_ERROR)
 	}
-	h.old.notificationsClearError = h.notificationsClearError.Get()
 
 	// New message ack pins (edge-triggered).
-	if v := h.msgAckAll.Get(); risingEdge(v, h.old.msgAckAll) {
+	if rose(h.msgAckAll, &h.old.msgAckAll) {
 		_ = t.ackAllMessages()
 	}
-	h.old.msgAckAll = h.msgAckAll.Get()
 
-	if v := h.msgAckError.Get(); risingEdge(v, h.old.msgAckError) {
+	if rose(h.msgAckError, &h.old.msgAckError) {
 		_ = t.ackMessagesByKinds(emcerror.ErrorKind_NML_ERROR, emcerror.ErrorKind_OPERATOR_ERROR)
 	}
-	h.old.msgAckError = h.msgAckError.Get()
 
-	if v := h.msgAckText.Get(); risingEdge(v, h.old.msgAckText) {
+	if rose(h.msgAckText, &h.old.msgAckText) {
 		_ = t.ackMessagesByKinds(emcerror.ErrorKind_NML_TEXT, emcerror.ErrorKind_OPERATOR_TEXT)
 	}
-	h.old.msgAckText = h.msgAckText.Get()
 
-	if v := h.msgAckDisplay.Get(); risingEdge(v, h.old.msgAckDisplay) {
+	if rose(h.msgAckDisplay, &h.old.msgAckDisplay) {
 		_ = t.ackMessagesByKinds(emcerror.ErrorKind_NML_DISPLAY, emcerror.ErrorKind_OPERATOR_DISPLAY)
 	}
-	h.old.msgAckDisplay = h.msgAckDisplay.Get()
 
 	// Update output pins from message list state.
 	hasAny, hasErr, hasTxt, hasDisp := t.messageFlags()
