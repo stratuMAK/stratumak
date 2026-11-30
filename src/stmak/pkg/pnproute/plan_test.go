@@ -451,20 +451,22 @@ func TestPlanIsConcurrencySafe(t *testing.T) {
 }
 
 // TestPlanLatencyBudget guards D13: planning happens at the start-job edge and
-// adds to the cycle time, so a plan must stay well under 100 ms.
+// adds to the cycle time, so a plan must stay well under 100 ms. Each plan is
+// timed in the CPU time it takes (cpuTime), which a loaded host does not
+// stretch; the race detector does, so the budget is not judged under it.
 func TestPlanLatencyBudget(t *testing.T) {
-	if testing.Short() {
-		t.Skip("timing test")
+	if testing.Short() || raceBuild {
+		t.Skip("latency budget: not judged in -short or -race builds")
 	}
 	p := newPlanner(t, "testdata/cad_export.dxf", 10)
 	var took []time.Duration
 	for i := 0; i < len(batteryPoints); i++ {
 		for j := i + 1; j < len(batteryPoints); j++ {
-			t0 := time.Now()
-			if _, err := p.Plan(batteryPoints[i], batteryPoints[j]); err != nil {
+			var err error
+			took = append(took, cpuTime(func() { _, err = p.Plan(batteryPoints[i], batteryPoints[j]) }))
+			if err != nil {
 				t.Fatalf("Plan: %v", err)
 			}
-			took = append(took, time.Since(t0))
 		}
 	}
 	sort.Slice(took, func(i, j int) bool { return took[i] < took[j] })

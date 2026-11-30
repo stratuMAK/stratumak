@@ -224,9 +224,9 @@ func TestPlanPathCoatDrawings(t *testing.T) {
 		}
 		for n := 0; n < 60; n++ {
 			a, b := free(), free()
-			t0 := time.Now()
-			got, err := p.PlanPath(a, b, o)
-			dt := time.Since(t0)
+			var got *Route
+			var err error
+			dt := cpuTime(func() { got, err = p.PlanPath(a, b, o) })
 			if err != nil {
 				t.Fatalf("PlanPath(%v, %v): %v", a, b, err)
 			}
@@ -254,7 +254,9 @@ func TestPlanPathCoatDrawings(t *testing.T) {
 	if shapes[ShaperNatural]+shapes[ShaperCatmullRom] <= shapes[ShaperRoute] {
 		t.Errorf("curves chosen on fewer than half the cornered legs: %v", shapes)
 	}
-	if !testing.Short() && took[len(took)/2] > 50*time.Millisecond {
-		t.Errorf("median PlanPath time %v", took[len(took)/2])
+	// The time is CPU time (cpuTime), which a loaded host does not stretch;
+	// the race detector does, so it is not judged under it.
+	if !testing.Short() && !raceBuild && took[len(took)/2] > 50*time.Millisecond {
+		t.Errorf("median PlanPath CPU time %v", took[len(took)/2])
 	}
 }
