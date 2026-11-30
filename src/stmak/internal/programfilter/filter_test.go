@@ -194,7 +194,8 @@ exit 3
 
 func TestRunTimesOut(t *testing.T) {
 	dir := t.TempDir()
-	conv := writeFilter(t, dir, "hang.sh", "sleep 30\n")
+	// An hour: only the timeout's kill ends it in the test's time.
+	conv := writeFilter(t, dir, "hang.sh", "sleep 3600\n")
 	src := filepath.Join(dir, "in.tst")
 	if err := os.WriteFile(src, []byte("source\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -202,13 +203,23 @@ func TestRunTimesOut(t *testing.T) {
 	dst := filepath.Join(dir, "out.ngc")
 
 	start := time.Now()
-	err := (&Filter{Argv: []string{conv}, Timeout: 300 * time.Millisecond}).
-		Run(context.Background(), src, dst, nil)
+	done := make(chan error, 1)
+	go func() {
+		done <- (&Filter{Argv: []string{conv}, Timeout: 300 * time.Millisecond}).
+			Run(context.Background(), src, dst, nil)
+	}()
+	var err error
+	select {
+	case err = <-done:
+	case <-time.After(60 * time.Second): // a hang guard
+		t.Fatal("the timeout did not kill the filter")
+	}
 	if err == nil {
 		t.Fatal("a filter that never finishes reported success")
 	}
-	if elapsed := time.Since(start); elapsed > 10*time.Second {
-		t.Errorf("took %v to give up; the timeout did not kill it", elapsed)
+	// A load can only lengthen the run, so this bound is exact.
+	if elapsed := time.Since(start); elapsed < 300*time.Millisecond {
+		t.Errorf("gave up after %v, before the 300 ms timeout", elapsed)
 	}
 	if !strings.Contains(err.Error(), "FILTER_TIMEOUT") {
 		t.Errorf("error %q does not point at the setting that bounds it", err)

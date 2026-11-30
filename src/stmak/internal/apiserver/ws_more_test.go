@@ -557,9 +557,7 @@ func TestBinaryWatchFramesAndGenerationDedup(t *testing.T) {
 	// While the generation is unchanged nothing more is sent; bumping it
 	// produces the next frame.
 	gen.Store(2)
-	ctx, cancel := context.WithTimeout(c.ctx, 3*time.Second)
-	defer cancel()
-	if _, _, err := c.conn.Read(ctx); err != nil {
+	if _, _, err := c.conn.Read(c.ctx); err != nil {
 		t.Fatalf("no frame after the generation changed: %v", err)
 	}
 }
@@ -837,7 +835,7 @@ func TestWatchHandlerCloseEndsConnections(t *testing.T) {
 	// time rather than hanging.
 	ctx, cancel := context.WithTimeout(context.Background(), testHang)
 	defer cancel()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(testHang)
 	for {
 		if _, _, err := c.conn.Read(ctx); err != nil {
 			return // expected

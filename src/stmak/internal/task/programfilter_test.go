@@ -300,13 +300,19 @@ func TestAbortCancelsFiltering(t *testing.T) {
 		t.Fatal("filter did not start")
 	}
 
-	start := time.Now()
-	task.signalAbort()
+	// The abort does not wait for the filter: the script is gated and cannot
+	// end before the gate opens below, so an abort that waited would never
+	// return.
+	aborted := make(chan struct{})
+	go func() { task.signalAbort(); close(aborted) }()
+	select {
+	case <-aborted:
+	case <-time.After(condHang):
+		openGate(t, dir)
+		t.Fatal("the abort waited for the running filter")
+	}
 	if stat := task.BuildStat(); stat.Task.Filtering {
 		t.Error("abort left the status reporting a running filter")
-	}
-	if elapsed := time.Since(start); elapsed > 5*time.Second {
-		t.Errorf("abort took %v to stop the filter", elapsed)
 	}
 	// Nothing may be published afterwards: the operator asked for it to stop.
 	// The gate opens, so a script the abort did not end runs to its end, and

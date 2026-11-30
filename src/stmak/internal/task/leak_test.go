@@ -32,7 +32,7 @@ func TestMain(m *testing.M) {
 // statement but may not have returned yet, so the check waits for the set to
 // empty; the deadline only bounds a real leak, which never empties.
 func leakedTaskGoroutines() string {
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(condHang)
 	for {
 		leaked := taskGoroutineStacks()
 		if leaked == "" || time.Now().After(deadline) {
