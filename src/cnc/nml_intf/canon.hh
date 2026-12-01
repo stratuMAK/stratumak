@@ -739,7 +739,9 @@ int GET_EXTERNAL_TC_REASON();
 #define PARAMETER_FILE_NAME_LENGTH 100
 
 #define USER_DEFINED_FUNCTION_NUM 100
-typedef void (*USER_DEFINED_FUNCTION_TYPE) (int num, double arg1,
+/* ctx is the interpreter instance's user_defined_ctx: the handlers of one
+   instance are told apart from another's (several Interp in one process). */
+typedef void (*USER_DEFINED_FUNCTION_TYPE) (void *ctx, int num, double arg1,
 					    double arg2);
 
 #endif				/* ifndef CANON_HH */

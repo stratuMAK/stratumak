@@ -37,6 +37,23 @@ func init() {
 type nsHandle struct {
 	namespace string
 	db        *sql.DB
+	// lastStamp is the highest `updated` stamp in the namespace (loaded at
+	// Open). Consumers use the stamp for optimistic concurrency (tooltable's
+	// compare-and-set), so every write gets one above it: two writes in one
+	// clock tick, or across a clock step backwards, must not share a stamp.
+	// Guarded by the module's write lock.
+	lastStamp int64
+}
+
+// stamp is the `updated` value of a write: wall-clock nanoseconds, but always
+// above every stamp the namespace holds. The caller holds the write lock.
+func (h *nsHandle) stamp() int64 {
+	now := time.Now().UnixNano()
+	if now <= h.lastStamp {
+		now = h.lastStamp + 1
+	}
+	h.lastStamp = now
+	return now
 }
 
 type module struct {
@@ -200,6 +217,11 @@ func (m *module) Open(namespace string) (persist.OpenResult, error) {
 		_ = db.Close()
 		return persist.OpenResult{}, fmt.Errorf("create table in %s: %w", dbPath, err)
 	}
+	var lastStamp int64
+	if err := db.QueryRow(`SELECT COALESCE(MAX(updated), 0) FROM entries`).Scan(&lastStamp); err != nil {
+		_ = db.Close()
+		return persist.OpenResult{}, fmt.Errorf("read the last stamp of %s: %w", dbPath, err)
+	}
 
 	// Reuse a slot vacated by DeleteAll before growing the slice; otherwise a
 	// delete_all/open cycle (both REST-reachable) grows m.handles without
@@ -208,13 +230,13 @@ func (m *module) Open(namespace string) (persist.OpenResult, error) {
 	for i := range m.handles {
 		if m.handles[i].db == nil {
 			handle = int32(i)
-			m.handles[i] = nsHandle{namespace: namespace, db: db}
+			m.handles[i] = nsHandle{namespace: namespace, db: db, lastStamp: lastStamp}
 			break
 		}
 	}
 	if handle < 0 {
 		handle = int32(len(m.handles))
-		m.handles = append(m.handles, nsHandle{namespace: namespace, db: db})
+		m.handles = append(m.handles, nsHandle{namespace: namespace, db: db, lastStamp: lastStamp})
 	}
 	m.logger.Debug("persist_sqlite: opened namespace", "namespace", namespace, "handle", handle)
 	return persist.OpenResult{Handle: handle}, nil
@@ -317,7 +339,7 @@ func (m *module) SetEntry(handle int32, key, value string) (persist.SetResult, e
 	if err != nil {
 		return persist.SetResult{Ok: false}, err
 	}
-	now := time.Now().UnixNano()
+	now := h.stamp()
 	_, err = h.db.Exec(
 		`INSERT INTO entries (key, value, updated) VALUES (?, ?, ?)
 		 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated = excluded.updated`,
@@ -356,7 +378,8 @@ func (m *module) SetEntries(handle int32, entries []persist.Entry) (persist.SetR
 		return persist.SetResult{Ok: false}, err
 	}
 	defer func() { _ = tx.Rollback() }() // no-op after a successful Commit
-	now := time.Now().UnixNano()
+	now := h.stamp()
+	maxStamp := now
 	stmt, err := tx.Prepare(
 		`INSERT INTO entries (key, value, updated) VALUES (?, ?, ?)
 		 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated = excluded.updated`)
@@ -369,6 +392,7 @@ func (m *module) SetEntries(handle int32, entries []persist.Entry) (persist.SetR
 		if ts == 0 {
 			ts = now
 		}
+		maxStamp = max(maxStamp, ts)
 		if _, err := stmt.Exec(e.Key, e.Value, ts); err != nil {
 			return persist.SetResult{Ok: false}, err
 		}
@@ -376,6 +400,9 @@ func (m *module) SetEntries(handle int32, entries []persist.Entry) (persist.SetR
 	if err := tx.Commit(); err != nil {
 		return persist.SetResult{Ok: false}, err
 	}
+	// A caller-given stamp (a restore) can be above the clock: the next
+	// write still has to stamp above it.
+	h.lastStamp = max(h.lastStamp, maxStamp)
 	return persist.SetResult{Ok: true}, nil
 }
 

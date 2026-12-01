@@ -63,9 +63,7 @@ func TestMDI_MultiLevelSubContinuation(t *testing.T) {
 
 	var level int32 // interpreter subroutine nesting level, as CallLevel() reports it
 	fi := &fakeInterp{}
-	// Enqueue via this task's own canon — not task.EnqueueCmd directly, and not
-	// the process-global activeCanon() (which a leaked finishMDI/runProgram
-	// goroutine from a prior test can swap mid-test). Going through
+	// Enqueue via this task's own canon — not task.EnqueueCmd directly. Going through
 	// Canon.enqueue keeps canon.enqueued() accurate, so finishMDI drains motion
 	// between continuations exactly as in production; bypassing it trips the E5
 	// "nothing queued" fast path, which commits the terminal state while moves

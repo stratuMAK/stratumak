@@ -157,21 +157,15 @@ func (f *fakeToolTable) DeleteTool(idx int32) (tooltable.DeleteResult, error) {
 	return tooltable.DeleteResult{Ok: true}, nil
 }
 
-// installFakeToolTable publishes the fake as the package-level tooltable
-// client the canon getters read, and restores the previous value on cleanup.
-//
-// pkgTTClient is a package global (the canon getters run on the interp thread
-// and have no module handle), so tests using this cannot run in parallel —
-// the same constraint setActiveCanon already imposes on the fixture.
-func installFakeToolTable(t *testing.T, f *fakeToolTable) {
+// installFakeToolTable makes the fake the task's tool table, the one its
+// canon getters read. Call it before the interpreter runs, as the module's
+// Start sets the real one.
+func installFakeToolTable(t *testing.T, task *Task, f *fakeToolTable) {
 	t.Helper()
 
 	cbs := tooltable.BuildTooltableCallbacks(f)
 	t.Cleanup(func() { tooltable.FreeTooltableCallbacks(cbs) })
-
-	prev := pkgTTClient
-	pkgTTClient = tooltable.NewTooltableClient(cbs)
-	t.Cleanup(func() { pkgTTClient = prev })
+	task.ttClient = tooltable.NewTooltableClient(cbs)
 }
 
 // fakeToolIO models the part of the IO controller a tool change actually

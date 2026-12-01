@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stratuMAK/stratumak/src/stmak/generated/gmi/persist"
 	"github.com/stratuMAK/stratumak/src/stmak/internal/apiserver"
@@ -404,5 +405,73 @@ func TestRESTDispatchWireFormat(t *testing.T) {
 	}
 	if body, err := dispatch("get_entry")(cbs, []byte(`{"handle":99,"key":"k"}`)); err == nil {
 		t.Errorf("get_entry on an invalid handle = %s, nil; want an error", body)
+	}
+}
+
+// TestStampsStrictlyIncrease: the `updated` stamp is a compare-and-set
+// baseline (tooltable), so no two writes of a namespace share one -- not two
+// in one clock tick, and not a write after a stamp above the clock (a
+// restore, or the clock stepped back): it still stamps above it, also after
+// the namespace is opened again.
+func TestStampsStrictlyIncrease(t *testing.T) {
+	m := newTestModule(t)
+	res, err := m.Open("ns")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := res.Handle
+	stampOf := func() int64 {
+		t.Helper()
+		e, err := m.GetEntry(h, "k")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e.Updated
+	}
+
+	var last int64
+	for i := range 100 {
+		if _, err := m.SetEntry(h, "k", fmt.Sprint(i)); err != nil {
+			t.Fatal(err)
+		}
+		if s := stampOf(); s <= last {
+			t.Fatalf("write %d stamped %d, not above the previous %d", i, s, last)
+		}
+		last = stampOf()
+	}
+
+	future := time.Now().Add(time.Hour).UnixNano()
+	if _, err := m.SetEntries(h, []persist.Entry{{Key: "other", Value: "x", Updated: future}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.SetEntry(h, "k", "after"); err != nil {
+		t.Fatal(err)
+	}
+	if s := stampOf(); s <= future {
+		t.Errorf("a write after a stamp above the clock stamped %d, not above %d", s, future)
+	}
+
+	// Opened again by a fresh module (a restart): the last stamp comes from
+	// the database, so a write still stamps above the stored one.
+	m2, err := newPersistSQLite(nil, slog.New(slog.NewTextHandler(io.Discard, nil)), t.Name()+"-again",
+		[]string{"dbpath=" + m.dbDir})
+	if err != nil {
+		t.Fatalf("newPersistSQLite: %v", err)
+	}
+	t.Cleanup(m2.Destroy)
+	again := m2.(*module)
+	res2, err := again.Open("ns")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := again.SetEntry(res2.Handle, "k", "restarted"); err != nil {
+		t.Fatal(err)
+	}
+	e, err := again.GetEntry(res2.Handle, "k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.Updated <= future {
+		t.Errorf("after a restart a write stamped %d, not above the stored %d", e.Updated, future)
 	}
 }

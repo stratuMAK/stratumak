@@ -19,6 +19,7 @@ import (
 	"github.com/stratuMAK/stratumak/src/stmak/generated/gmi/emcerror"
 	"github.com/stratuMAK/stratumak/src/stmak/generated/gmi/motctl"
 	"github.com/stratuMAK/stratumak/src/stmak/generated/gmi/motstat"
+	"github.com/stratuMAK/stratumak/src/stmak/generated/gmi/tooltable"
 
 	"github.com/stratuMAK/stratumak/src/stmak/internal/pathres"
 )
@@ -284,6 +285,12 @@ type Cartesian = motctl.Cartesian
 // updateActiveCodes.
 type Task struct {
 	mu sync.Mutex
+
+	// ttClient is this task's tool table, read by its canon's tool getters on
+	// the interpreter goroutine. Set once in the module's Start before the
+	// interpreter runs (never per process: several instances run side by
+	// side).
+	ttClient *tooltable.TooltableClient
 
 	// timing is this task's wait-loop pace (taskTiming).
 	timing taskTiming

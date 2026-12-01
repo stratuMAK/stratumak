@@ -184,6 +184,7 @@ setup::setup() :
     qc_queue(nullptr),
     task_mode(0),
     user_defined_function{},
+    user_defined_ctx(nullptr),
     ini_accessor{nullptr, nullptr, nullptr}
 {
   std::fill(parameters, parameters + interp_param_global::RS274NGC_MAX_PARAMETERS, 0);

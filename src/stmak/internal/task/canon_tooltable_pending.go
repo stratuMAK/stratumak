@@ -70,10 +70,11 @@ func (c *Canon) toolEntry(idx int32) tooltable.ToolEntry {
 	if e, ok := c.pendingTool(idx); ok {
 		return e
 	}
-	if pkgTTClient == nil || idx < 0 {
+	tt := c.task.ttClient
+	if tt == nil || idx < 0 {
 		return tooltable.ToolEntry{Idx: idx}
 	}
-	entry, err := pkgTTClient.GetTool(idx)
+	entry, err := tt.GetTool(idx)
 	if err != nil {
 		return tooltable.ToolEntry{Idx: idx}
 	}

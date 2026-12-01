@@ -202,11 +202,18 @@ void interp_set_task_mode(void *handle, int mode) {
 
 // interp_set_user_defined_function registers a function pointer for M(100+idx).
 void interp_set_user_defined_function(void *handle, int idx,
-    void (*fn)(int num, double arg1, double arg2)) {
+    void (*fn)(void *ctx, int num, double arg1, double arg2)) {
     if (idx < 0 || idx >= USER_DEFINED_FUNCTION_NUM) return;
     Interp *ip = dynamic_cast<Interp*>(static_cast<InterpBase*>(handle));
     if (ip) {
         ip->_setup.user_defined_function[idx] = fn;
+    }
+}
+
+void interp_set_user_defined_ctx(void *handle, void *ctx) {
+    Interp *ip = dynamic_cast<Interp*>(static_cast<InterpBase*>(handle));
+    if (ip) {
+        ip->_setup.user_defined_ctx = ctx;
     }
 }
 

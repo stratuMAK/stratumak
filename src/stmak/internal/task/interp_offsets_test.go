@@ -28,6 +28,7 @@ import (
 	"log/slog"
 	"math"
 	"os"
+	"sync"
 	"testing"
 
 	"github.com/stratuMAK/stratumak/src/stmak/pkg/inifile"
@@ -70,7 +71,6 @@ func newInterpFixture(t *testing.T, linearUnits float64) *interpFixture {
 	// installed before Init/Synch, which read them. They stay empty unless a
 	// test populates f.tools, so this costs the offset tests nothing.
 	tools := &fakeToolTable{}
-	installFakeToolTable(t, tools)
 	io := newFakeToolIO(tools)
 
 	mot := &recordingMotion{}
@@ -78,6 +78,7 @@ func newInterpFixture(t *testing.T, linearUnits float64) *interpFixture {
 	st.inPosition.Store(true)
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
 	task := NewTask(mot, io, st, logger)
+	installFakeToolTable(t, task, tools)
 	t.Cleanup(task.Shutdown)
 	applyBlendLimits(task) // XYZ vel/acc limits, so the sequencer has real numbers
 	task.maxAcceleration = 600
@@ -136,15 +137,13 @@ func newInterpFixture(t *testing.T, linearUnits float64) *interpFixture {
 		t.Fatalf("interp.Init: %v [%q]", err, interp.ErrorText(InterpError))
 	}
 	task.SetInterpreter(interp)
-	interp.RegisterAllMcodeSlots()
+	interp.RegisterAllMcodeSlots(task.canon)
 	if err := interp.Synch(); err != nil {
 		t.Fatalf("interp.Synch: %v", err)
 	}
 
 	task.StartSequencer()
 	t.Cleanup(task.Shutdown)
-	setActiveCanon(task.canon)
-	t.Cleanup(clearActiveCanon)
 
 	return &interpFixture{interp: interp, task: task, motion: mot, tools: tools, io: io}
 }
@@ -741,4 +740,48 @@ func TestIniLoadAccessor_ParameterFileOptional(t *testing.T) {
 		t.Fatalf("IniLoadAccessor without PARAMETER_FILE = %v, want success", err)
 	}
 	t.Cleanup(func() { FreeIniAccessor(accHandle) })
+}
+
+// TestMcodesReachTheirOwnTask: two task instances in one process, each with
+// its own interpreter. A user M-code read by one interpreter is handled by
+// that interpreter's task and by no other: the interpreter hands its own ctx
+// to the M-code callback (there is no process-wide "active" canon a second
+// instance could have pointed elsewhere).
+func TestMcodesReachTheirOwnTask(t *testing.T) {
+	a := newInterpFixture(t, machineUnitsMM)
+	b := newInterpFixture(t, machineUnitsMM)
+
+	var mu sync.Mutex
+	got := map[string][]float64{}
+	record := func(who string) McodeHandlerFunc {
+		return func(call *McodeCall) int {
+			mu.Lock()
+			got[who] = append(got[who], call.P)
+			mu.Unlock()
+			return 0
+		}
+	}
+	if err := a.task.mcode.RegisterHandler(100, record("a")); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.task.mcode.RegisterHandler(100, record("b")); err != nil {
+		t.Fatal(err)
+	}
+
+	// The handler of the instance that read the line has run once its
+	// sequencer has drained (the M-code command waits for its handler); the
+	// other instance's would have run in its place.
+	for _, step := range []struct {
+		f    *interpFixture
+		line string
+	}{{a, "M100 P1"}, {b, "M100 P2"}, {a, "M100 P3"}} {
+		step.f.mdi(t, step.line)
+		step.f.drain(t, step.line)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if fmt.Sprint(got["a"]) != "[1 3]" || fmt.Sprint(got["b"]) != "[2]" {
+		t.Errorf("M100 handled as a=%v b=%v, want a=[1 3] b=[2]", got["a"], got["b"])
+	}
 }

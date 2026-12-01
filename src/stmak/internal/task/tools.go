@@ -18,11 +18,6 @@ func init() {
 // spindleIdx is the tool table's spindle slot (2.9's tooldata index 0).
 const spindleIdx int32 = 0
 
-// Package-level reference to the tooltable client, set during registerTools().
-// Used by the canon getters, which are called from the interp thread and have
-// no module handle.
-var pkgTTClient *tooltable.TooltableClient
-
 func tooltableToToolEntry(t *tooltable.ToolEntry) tools.ToolEntry {
 	return tools.ToolEntry{
 		Toolno:      t.Toolno,
@@ -320,11 +315,12 @@ func (t *toolsImpl) GetUnits() (*tools.ToolUnits, error) {
 // slot answers rc 0 with toolno -1 (2.9's GET_EXTERNAL_TOOL_TABLE hands back
 // the empty entry, it does not fail); retval -1 is reserved for a slot that
 // cannot be READ at all (no client, negative index, store error).
-func getToolSlot(idx int32) (retval int32, toolno int32, pocketno int32, offset [9]float64, diameter, frontangle, backangle float64, orientation int32) {
-	if pkgTTClient == nil || idx < 0 {
+func (c *Canon) getToolSlot(idx int32) (retval int32, toolno int32, pocketno int32, offset [9]float64, diameter, frontangle, backangle float64, orientation int32) {
+	tt := c.task.ttClient
+	if tt == nil || idx < 0 {
 		return -1, 0, 0, [9]float64{}, 0, 0, 0, 0
 	}
-	entry, err := pkgTTClient.GetTool(idx)
+	entry, err := tt.GetTool(idx)
 	if err != nil {
 		return -1, 0, 0, [9]float64{}, 0, 0, 0, 0
 	}
@@ -336,11 +332,12 @@ func getToolSlot(idx int32) (retval int32, toolno int32, pocketno int32, offset 
 // means "the lookup failed" — 2.9 could not tell those apart either, and the
 // getters it feeds (#<_current_pocket>, #<_selected_pocket>) have -1 as their
 // documented "unknown" value.
-func toolIdxFor(toolno int32) int32 {
-	if pkgTTClient == nil {
+func (c *Canon) toolIdxFor(toolno int32) int32 {
+	tt := c.task.ttClient
+	if tt == nil {
 		return -1
 	}
-	res, err := pkgTTClient.FindIndexForTool(toolno)
+	res, err := tt.FindIndexForTool(toolno)
 	if err != nil {
 		return -1
 	}

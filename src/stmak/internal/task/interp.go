@@ -10,6 +10,7 @@ package task
 import "C"
 import (
 	"fmt"
+	"runtime/cgo"
 	"unsafe"
 )
 
@@ -17,6 +18,9 @@ import (
 // It implements the Interpreter interface.
 type CInterp struct {
 	handle unsafe.Pointer
+	// mcodeCtx carries the Canon the M100-M199 callbacks go to
+	// (RegisterAllMcodeSlots); deleted with the interpreter.
+	mcodeCtx cgo.Handle
 }
 
 // NewCInterp creates the default interpreter (rs274ngc).
@@ -236,6 +240,10 @@ func (i *CInterp) Destroy() {
 	if i.handle != nil {
 		C.interp_delete(i.handle)
 		i.handle = nil
+	}
+	if i.mcodeCtx != 0 {
+		i.mcodeCtx.Delete()
+		i.mcodeCtx = 0
 	}
 }
 

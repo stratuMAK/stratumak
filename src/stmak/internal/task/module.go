@@ -257,8 +257,9 @@ func (m *milltaskModule) Start() error {
 	// loads the tool table before interp init and startup code, emctaskmain.cc
 	// initMain: emcIoInit -> emcTaskPlanInit). Leaving this until
 	// registerTools() made startup-code tool lookups (e.g. "G43 H1") fail with
-	// "tool not found".
-	pkgTTClient = m.ttClient
+	// "tool not found". It is this task's: several instances in one process
+	// each read their own table.
+	m.task.ttClient = m.ttClient
 
 	// Resolve the peers milltask reports but never calls (GetInfo). This is a
 	// config-sanity gate, not a dependency: a name given here must name a
@@ -620,7 +621,7 @@ func (m *milltaskModule) initInterpreter() error {
 
 	// Register M-code trampoline for all M100-M199 slots so the interpreter
 	// calls back into Go when user-defined M-codes are encountered.
-	interp.RegisterAllMcodeSlots()
+	interp.RegisterAllMcodeSlots(m.task.canon)
 
 	// Synch interpreter state with motion and populate active G/M codes.
 	// The C milltask calls emcTaskPlanSynch() at startup which does interp.synch(),

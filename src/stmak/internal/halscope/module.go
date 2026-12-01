@@ -78,12 +78,6 @@ static double get_trigger_level_u32(halscope_data_t *d) {
     return (double)d->d_u32;
 }
 
-// Acquire fence for the WatchSamples seqlock read side: keeps the
-// done_len/done_ring_start reads from being reordered past the
-// done_gen/done_buf verification loads that follow it.
-static void halscope_fence_acquire(void) {
-    atomic_thread_fence(memory_order_acquire);
-}
 
 */
 import "C"
@@ -355,38 +349,28 @@ func (m *halscope) WatchState() (*halscopeapi.ScopeStatus, error) {
 func (m *halscope) WatchSamples() ([]byte, uint64, error) {
 	s := m.s
 
-	db := int(C.halscope_atomic_load_int((*C.int)(unsafe.Pointer(&s.done_buf)), C.memory_order_acquire))
-	if db < 0 {
+	// The published capture: buffer and generation in one word (see
+	// halscope_t.done). Borrow the buffer, then check the word again: if it
+	// is unchanged, RT has not picked that buffer since the load and will not
+	// while the borrow lasts (it reads the word, then the readers count --
+	// all sequentially consistent, a store->load handshake on both sides), so
+	// the buffer's own len/ring_start and data are stable to read.
+	done := uint32(C.halscope_atomic_load_uint((*C.uint)(unsafe.Pointer(&s.done)), C.memory_order_seq_cst))
+	if done == 0 {
 		return nil, 0, nil
 	}
+	db := int(done & 3)
+	gen := uint64(done >> 2)
 
-	gen := uint64(C.halscope_atomic_load_uint((*C.uint)(unsafe.Pointer(&s.done_gen)), C.memory_order_acquire))
-
-	// done_len/done_ring_start describe the *latest* completed capture, which
-	// is only buffer db while done_gen has not advanced. Read them BEFORE the
-	// verification below — reading them after it re-opens the TOCTOU window
-	// where RT completes another capture and the copy linearizes buffer db
-	// with the new capture's length and ring offset (shifted/truncated trace).
-	totalLen := int(s.done_len)
-	ringStartBytes := int(s.done_ring_start) * 8 // sizeof(double)
-	if totalLen == 0 {
+	C.halscope_atomic_fetch_add_int((*C.int)(unsafe.Pointer(&s.bufs[db].readers)), 1, C.memory_order_seq_cst)
+	done2 := uint32(C.halscope_atomic_load_uint((*C.uint)(unsafe.Pointer(&s.done)), C.memory_order_seq_cst))
+	if done2 != done {
+		// A newer capture came in between; the next poll takes it.
+		C.halscope_atomic_fetch_sub_int((*C.int)(unsafe.Pointer(&s.bufs[db].readers)), 1, C.memory_order_seq_cst)
 		return nil, 0, nil
 	}
-
-	// Borrow the done buffer — increment refcount so RT won't reuse it.
-	C.halscope_atomic_fetch_add_int((*C.int)(unsafe.Pointer(&s.bufs[db].readers)), 1, C.memory_order_acquire)
-
-	// Seqlock read side: fence, then verify neither done_buf nor done_gen
-	// moved. gen unchanged ⇒ no capture completed since the loads above, so
-	// totalLen/ringStartBytes belong to buffer db; the refcount now keeps RT
-	// out of db, so the copy below cannot race.
-	C.halscope_fence_acquire()
-	db2 := int(C.halscope_atomic_load_int((*C.int)(unsafe.Pointer(&s.done_buf)), C.memory_order_acquire))
-	gen2 := uint64(C.halscope_atomic_load_uint((*C.uint)(unsafe.Pointer(&s.done_gen)), C.memory_order_acquire))
-	if db2 != db || gen2 != gen {
-		C.halscope_atomic_fetch_sub_int((*C.int)(unsafe.Pointer(&s.bufs[db].readers)), 1, C.memory_order_release)
-		return nil, 0, nil
-	}
+	totalLen := int(s.bufs[db].len)
+	ringStartBytes := int(s.bufs[db].ring_start) * 8 // sizeof(double)
 
 	hdrSize := int(C.halscope_get_header_size())
 	dataBytes := totalLen - hdrSize
