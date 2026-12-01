@@ -138,9 +138,13 @@ def start_rest_stub():
 # ─── WS stub ───
 
 class WsStub:
-    """Records every frame; test pushes updates via push()."""
+    """Records every frame; test pushes updates via push(). It answers a
+    subscribe as the server does -- acknowledged, or with ``refuse`` set an
+    error naming it, or with ``ack=False`` not at all."""
 
-    def __init__(self, port=0, sock=None):
+    def __init__(self, port=0, sock=None, ack=True, refuse=None):
+        self.ack = ack
+        self.refuse = refuse
         self.want_port = port
         # A socket bound (not listening) by the caller: serving on it keeps
         # the port that was promised to the client, with no window in which
@@ -201,7 +205,15 @@ class WsStub:
         self.conns.append(websocket)
         try:
             async for raw in websocket:
-                self.frames.append(json.loads(raw))
+                frame = json.loads(raw)
+                self.frames.append(frame)
+                if frame.get("action") == "subscribe" and self.ack:
+                    names = {k: frame.get(k) for k in ("api", "instance", "func")}
+                    if self.refuse:
+                        answer = dict(names, type="error", message=self.refuse)
+                    else:
+                        answer = dict(names, type="subscribed")
+                    await websocket.send(json.dumps(answer))
         except Exception:
             pass
 
@@ -388,12 +400,11 @@ def main():
         stub_holder["ws"] = WsStub(sock=held).start()
 
     threading.Thread(target=start_ws_later, daemon=True).start()
-    e = gmi.ErrorChannel()  # retries until the stub appears
-    if not wait_until(lambda: "ws" in stub_holder and
-                      stub_holder["ws"].find_frames(action="subscribe",
-                                                    api="emcerror")):
-        fail("errorchannel-late-server", "no subscribe after server start")
+    # Retries until the stub appears, and returns once it has acknowledged.
+    e = gmi.ErrorChannel()
     ws = stub_holder["ws"]
+    if not ws.find_frames(action="subscribe", api="emcerror"):
+        fail("errorchannel-late-server", "returned without a subscribe")
     ws.push({"type": "update", "func": "get_errors",
              "data": [{"kind": 11, "text": "hello"}]})
     if not wait_until(lambda: e.poll() == (11, "hello"), timeout=5):
@@ -412,6 +423,27 @@ def main():
         fail("errorchannel-reconnect", "message not delivered after reconnect")
     e.stop()
     ok("errorchannel-reconnects")
+
+    # The subscription counts only once acknowledged: a server that never
+    # answers, or refuses it, gets no channel handed out.
+    ws2.stop()
+    ws3 = WsStub(ws_port, ack=False).start()
+    try:
+        gmi.ErrorChannel(wait=1.0)
+        fail("errorchannel-ack", "a channel without an acknowledgement")
+    except ConnectionError:
+        pass
+    ws3.stop()
+    ws4 = WsStub(ws_port, refuse="unknown API: emcerror/x").start()
+    try:
+        gmi.ErrorChannel()
+        fail("errorchannel-ack", "a channel on a refused subscribe")
+    except ConnectionError as err:
+        if "unknown API" not in str(err):
+            fail("errorchannel-ack", f"refusal not reported: {err}")
+    ws4.stop()
+    ws2 = WsStub(ws_port).start()
+    ok("errorchannel-needs-ack")
 
     # GP-5: PositionLogger lifecycle calls.
     from gmi.positionlogger import PositionLogger

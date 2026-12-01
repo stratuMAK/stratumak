@@ -176,6 +176,14 @@ func (c *wsClient) readText() []byte {
 	return data
 }
 
+// subscribe sends a subscription and reads its acknowledgement: from there
+// on every change of the watch reaches the client.
+func (c *wsClient) subscribe(sub wsSubscribe) {
+	c.t.Helper()
+	c.send(sub)
+	readAck(c.t, c.ctx, c.conn, sub)
+}
+
 // readErrorMessage reads one frame and asserts it is a protocol error.
 func (c *wsClient) readErrorMessage() string {
 	c.t.Helper()
@@ -352,7 +360,7 @@ func TestWatchFactorySubscription(t *testing.T) {
 		t.Errorf("error = %q", msg)
 	}
 
-	c.send(wsSubscribe{
+	c.subscribe(wsSubscribe{
 		Action: "subscribe", API: "f", Instance: "i", Func: "good",
 		RateMS: 20, Args: json.RawMessage(`{"tag":"hello"}`),
 	})
@@ -407,7 +415,7 @@ func TestWatchRateClamped(t *testing.T) {
 	})
 	c, _ := dialWatch(t, reg)
 
-	c.send(wsSubscribe{Action: "subscribe", API: "r", Instance: "i", Func: "w", RateMS: 1})
+	c.subscribe(wsSubscribe{Action: "subscribe", API: "r", Instance: "i", Func: "w", RateMS: 1})
 	_ = c.readText() // immediate first poll
 	start := time.Now()
 
@@ -483,7 +491,7 @@ func TestWatchDeltaSubscriptionSendsOnlyChanges(t *testing.T) {
 	})
 	c, _ := dialWatch(t, reg)
 
-	c.send(wsSubscribe{Action: "subscribe", API: "d", Instance: "i", Func: "w", RateMS: 15})
+	c.subscribe(wsSubscribe{Action: "subscribe", API: "d", Instance: "i", Func: "w", RateMS: 15})
 
 	var up wsUpdate
 	if err := json.Unmarshal(c.readText(), &up); err != nil {
@@ -535,7 +543,7 @@ func TestBinaryWatchFramesAndGenerationDedup(t *testing.T) {
 	})
 	c, _ := dialWatch(t, reg)
 
-	c.send(wsSubscribe{Action: "subscribe", API: "bin", Instance: "i", Func: "samples", RateMS: 15})
+	c.subscribe(wsSubscribe{Action: "subscribe", API: "bin", Instance: "i", Func: "samples", RateMS: 15})
 
 	typ, data, err := c.conn.Read(c.ctx)
 	if err != nil {
@@ -582,12 +590,12 @@ func TestPushLoopSurvivesWatchPanic(t *testing.T) {
 	})
 	c, _ := dialWatch(t, reg)
 
-	c.send(wsSubscribe{Action: "subscribe", API: "p", Instance: "i", Func: "boom", RateMS: 15})
+	c.subscribe(wsSubscribe{Action: "subscribe", API: "p", Instance: "i", Func: "boom", RateMS: 15})
 	waitClosed(t, boom, "the watch to panic")
 
 	// The panicking subscription is dropped, but the connection lives on and
 	// other subscriptions keep working.
-	c.send(wsSubscribe{Action: "subscribe", API: "p", Instance: "i", Func: "fine", RateMS: 15})
+	c.subscribe(wsSubscribe{Action: "subscribe", API: "p", Instance: "i", Func: "fine", RateMS: 15})
 	var up wsUpdate
 	if err := json.Unmarshal(c.readText(), &up); err != nil {
 		t.Fatalf("unmarshal: %v", err)
@@ -615,10 +623,10 @@ func TestPushLoopSurvivesBinaryWatchPanic(t *testing.T) {
 	})
 	c, _ := dialWatch(t, reg)
 
-	c.send(wsSubscribe{Action: "subscribe", API: "pb", Instance: "i", Func: "boom", RateMS: 15})
+	c.subscribe(wsSubscribe{Action: "subscribe", API: "pb", Instance: "i", Func: "boom", RateMS: 15})
 	waitClosed(t, boom, "the binary watch to panic")
 
-	c.send(wsSubscribe{Action: "subscribe", API: "pb", Instance: "i", Func: "fine", RateMS: 15})
+	c.subscribe(wsSubscribe{Action: "subscribe", API: "pb", Instance: "i", Func: "fine", RateMS: 15})
 	var up wsUpdate
 	if err := json.Unmarshal(c.readText(), &up); err != nil {
 		t.Fatalf("unmarshal: %v", err)
@@ -652,7 +660,7 @@ func TestPushLoopRetriesAfterWatchError(t *testing.T) {
 	})
 	c, _ := dialWatch(t, reg)
 
-	c.send(wsSubscribe{Action: "subscribe", API: "e", Instance: "i", Func: "w", RateMS: 15})
+	c.subscribe(wsSubscribe{Action: "subscribe", API: "e", Instance: "i", Func: "w", RateMS: 15})
 	// The subscription has failed several polls before the watch recovers:
 	// what comes next is the retry after errors, not a first success.
 	waitFor(t, "three failed polls", func() bool { return failed.Load() >= 3 })
@@ -730,7 +738,7 @@ func TestUnsubscribeMidWriteKeepsConnection(t *testing.T) {
 	conn.SetReadLimit(2 << 20)
 	c := &wsClient{t: t, conn: conn, ctx: ctx}
 
-	c.send(wsSubscribe{Action: "subscribe", API: "m", Instance: "i", Func: "big"})
+	c.subscribe(wsSubscribe{Action: "subscribe", API: "m", Instance: "i", Func: "big"})
 	waitFor(t, "the update's write to block on the unread client", func() bool {
 		for _, g := range goroutineStacks() {
 			if strings.Contains(g, "(*wsConn).writeUpdate") && strings.Contains(strings.SplitN(g, "\n", 2)[0], "[IO wait") {
@@ -784,7 +792,7 @@ func TestPushLoopSkipsNilData(t *testing.T) {
 	}
 
 	c, _ := dialWatch(t, newReg())
-	c.send(wsSubscribe{Action: "subscribe", API: "n", Instance: "i", Func: "w", RateMS: 15})
+	c.subscribe(wsSubscribe{Action: "subscribe", API: "n", Instance: "i", Func: "w", RateMS: 15})
 	// The first poll and two ticks have answered nil; the loop polls one
 	// after the other, so whatever the first two would have pushed is
 	// written before the third is called. A subscribe to a function that
@@ -826,8 +834,7 @@ func TestWatchHandlerCloseEndsConnections(t *testing.T) {
 	})
 	c, handler := dialWatch(t, reg)
 
-	c.send(wsSubscribe{Action: "subscribe", API: "c", Instance: "i", Func: "w", RateMS: 15})
-	_ = c.readText() // confirm it is live
+	c.subscribe(wsSubscribe{Action: "subscribe", API: "c", Instance: "i", Func: "w", RateMS: 15})
 
 	handler.Close()
 
@@ -842,6 +849,81 @@ func TestWatchHandlerCloseEndsConnections(t *testing.T) {
 		}
 		if time.Now().After(deadline) {
 			t.Fatal("the connection kept delivering updates after Close()")
+		}
+	}
+}
+
+// --- The subscribe acknowledgement ---
+
+// TestSubscribeAckEveryEventAfterIt: an event watch (a cursor per subscriber,
+// placed when the subscription is set up, as the error channel's drain does)
+// delivers every event published after the client has the acknowledgement --
+// the guarantee a client needs before it triggers what it waits to hear of.
+func TestSubscribeAckEveryEventAfterIt(t *testing.T) {
+	var mu sync.Mutex
+	var events []string
+	publish := func(e string) {
+		mu.Lock()
+		events = append(events, e)
+		mu.Unlock()
+	}
+	reg := NewWatchRegistry()
+	reg.Register(&WatchAPI{
+		APIName: "ev", Instance: "i",
+		Watches: []WatchFuncMeta{{
+			Name: "get_events", DefaultRate: 15 * time.Millisecond, Events: true,
+			Factory: func(json.RawMessage) (WatchFunc, error) {
+				mu.Lock()
+				cursor := len(events)
+				mu.Unlock()
+				return func() (json.RawMessage, error) {
+					mu.Lock()
+					defer mu.Unlock()
+					if cursor == len(events) {
+						return nil, nil
+					}
+					out := events[cursor:]
+					cursor = len(events)
+					return json.Marshal(out)
+				}, nil
+			},
+		}},
+	})
+	publish("before")
+	c, _ := dialWatch(t, reg)
+	c.subscribe(wsSubscribe{Action: "subscribe", API: "ev", Instance: "i", Func: "get_events"})
+	publish("after")
+
+	var up wsUpdate
+	if err := json.Unmarshal(c.readText(), &up); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if up.Type != "update" || string(up.Data) != `["after"]` {
+		t.Fatalf("first frame after the acknowledgement %+v, want the event published after it", up)
+	}
+}
+
+// TestRefusedSubscribeNamesIt: a subscribe that is not put in place is
+// answered with an error naming it, so a client waiting for its
+// acknowledgement learns it will not come.
+func TestRefusedSubscribeNamesIt(t *testing.T) {
+	reg := NewWatchRegistry()
+	reg.Register(&WatchAPI{APIName: "a", Instance: "i", Watches: []WatchFuncMeta{{
+		Name: "w", DefaultRate: 15 * time.Millisecond,
+		Watch: func() (json.RawMessage, error) { return json.RawMessage(`1`), nil },
+	}}})
+	c, _ := dialWatch(t, reg)
+	for _, sub := range []wsSubscribe{
+		{Action: "subscribe", API: "nope", Instance: "i", Func: "w"},
+		{Action: "subscribe", API: "a", Instance: "i", Func: "nope"},
+	} {
+		c.send(sub)
+		var e wsError
+		if err := json.Unmarshal(c.readText(), &e); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if e.Type != "error" || e.API != sub.API || e.Instance != sub.Instance || e.Func != sub.Func {
+			t.Errorf("refusal of %s/%s/%s: %+v", sub.API, sub.Instance, sub.Func, e)
 		}
 	}
 }

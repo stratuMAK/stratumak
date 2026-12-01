@@ -177,13 +177,33 @@ mod = importlib.util.module_from_spec(spec)
 sys.modules["genclient"] = mod  # dataclasses resolves cls.__module__ here
 spec.loader.exec_module(mod)
 
+import json
+
 class FakeWS:
-    async def send(self, msg):
-        pass
+    """Answers a subscribe as the server does: acknowledged (subscribe
+    returns once the server has the subscription in place), or refused."""
+    def __init__(self, client, refuse=None):
+        self.client, self.refuse = client, refuse
+    async def send(self, raw):
+        msg = json.loads(raw)
+        if msg.get("action") != "subscribe":
+            return
+        names = {k: msg[k] for k in ("api", "instance", "func")}
+        err = RuntimeError(self.refuse) if self.refuse else None
+        asyncio.get_event_loop().call_soon(self.client._answer_subscribe, names, err)
+
+# A refused subscribe raises instead of returning as if subscribed.
+refused = mod.LivestatWatchClient("ws://test")
+refused._ws = FakeWS(refused, refuse="unknown watch function: get_stat")
+try:
+    asyncio.run(refused.subscribe_get_stat(callback=print))
+    raise AssertionError("a refused subscribe returned")
+except RuntimeError as e:
+    assert "unknown watch function" in str(e), e
 
 # --- Async client path: typed subscribe merges on the client itself. ---
 client = mod.LivestatWatchClient("ws://test")
-client._ws = FakeWS()
+client._ws = FakeWS(client)
 got = []
 asyncio.run(client.subscribe_get_stat(callback=got.append))
 cb = client._callbacks["get_stat"]

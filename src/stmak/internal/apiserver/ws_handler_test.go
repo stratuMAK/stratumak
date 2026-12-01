@@ -63,6 +63,7 @@ func TestWatchSubscribeReceivesUpdates(t *testing.T) {
 	if err := conn.Write(ctx, websocket.MessageText, subData); err != nil {
 		t.Fatalf("write subscribe: %v", err)
 	}
+	readAck(t, ctx, conn, sub)
 
 	// Read at least 3 updates
 	for i := 0; i < 3; i++ {
@@ -330,6 +331,7 @@ func TestWatchUnsubscribe(t *testing.T) {
 	if err := conn.Write(ctx, websocket.MessageText, subData); err != nil {
 		t.Fatalf("write subscribe: %v", err)
 	}
+	readAck(t, ctx, conn, sub)
 
 	// Read one update
 	_, _, err = conn.Read(ctx)
@@ -392,6 +394,7 @@ func TestWatchServerIntegration(t *testing.T) {
 	if err := conn.Write(ctx, websocket.MessageText, subData); err != nil {
 		t.Fatalf("write subscribe: %v", err)
 	}
+	readAck(t, ctx, conn, sub)
 
 	// Read one update
 	_, data, err := conn.Read(ctx)
@@ -569,6 +572,9 @@ func TestWatchResubscribeNoStaleSnapshot(t *testing.T) {
 		if update.Type == "error" {
 			marked = true
 			return
+		}
+		if update.Type == "subscribed" {
+			return // a generation's acknowledgement, among the updates
 		}
 		var payload struct {
 			Gen int `json:"gen"`
@@ -754,7 +760,25 @@ func TestWatchTrackSubRefusesAfterUnregister(t *testing.T) {
 	}
 }
 
-// subscribeEcho subscribes to test/default/<fn> and returns the connection.
+// readAck reads the next frame and requires it to be the acknowledgement of
+// sub: the point from which every change of that watch reaches the client.
+func readAck(t *testing.T, ctx context.Context, conn *websocket.Conn, sub wsSubscribe) {
+	t.Helper()
+	_, data, err := conn.Read(ctx)
+	if err != nil {
+		t.Fatalf("read the acknowledgement of %s: %v", sub.Func, err)
+	}
+	var a wsSubscribed
+	if err := json.Unmarshal(data, &a); err != nil {
+		t.Fatalf("unmarshal the acknowledgement: %v", err)
+	}
+	if want := (wsSubscribed{Type: "subscribed", API: sub.API, Instance: sub.Instance, Func: sub.Func}); a != want {
+		t.Fatalf("frame %s, want the acknowledgement %+v", data, want)
+	}
+}
+
+// subscribeEcho subscribes to test/default/<fn>, reads the acknowledgement and
+// returns the connection.
 func subscribeEcho(t *testing.T, ctx context.Context, reg *WatchRegistry, fn string) *websocket.Conn {
 	t.Helper()
 	srv := httptest.NewServer(NewWatchHandler(reg))
@@ -764,10 +788,12 @@ func subscribeEcho(t *testing.T, ctx context.Context, reg *WatchRegistry, fn str
 		t.Fatalf("dial: %v", err)
 	}
 	t.Cleanup(func() { _ = conn.Close(websocket.StatusNormalClosure, "") })
-	sub, _ := json.Marshal(wsSubscribe{Action: "subscribe", API: "test", Instance: "default", Func: fn, RateMS: 20})
-	if err := conn.Write(ctx, websocket.MessageText, sub); err != nil {
+	sub := wsSubscribe{Action: "subscribe", API: "test", Instance: "default", Func: fn, RateMS: 20}
+	data, _ := json.Marshal(sub)
+	if err := conn.Write(ctx, websocket.MessageText, data); err != nil {
 		t.Fatalf("write subscribe: %v", err)
 	}
+	readAck(t, ctx, conn, sub)
 	return conn
 }
 

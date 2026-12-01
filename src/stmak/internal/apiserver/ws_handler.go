@@ -277,10 +277,27 @@ type wsResult struct {
 	Error string          `json:"error,omitempty"`
 }
 
-// wsError is sent by the server for protocol errors.
+// wsSubscribed is sent by the server once a subscription is in place: from
+// here on every change of the watch reaches the client (an event watch has
+// placed its cursor), and it comes before the subscription's first update.
+// Until it arrives a client cannot know whether something that happens now
+// will reach it, so a client counts as subscribed only from this message.
+type wsSubscribed struct {
+	Type     string `json:"type"` // "subscribed"
+	API      string `json:"api"`
+	Instance string `json:"instance"`
+	Func     string `json:"func"`
+}
+
+// wsError is sent by the server for protocol errors. A refused subscribe
+// names the subscription, so the client waiting for its acknowledgement
+// (wsSubscribed) learns it will not come.
 type wsError struct {
-	Type    string `json:"type"` // "error"
-	Message string `json:"message"`
+	Type     string `json:"type"` // "error"
+	Message  string `json:"message"`
+	API      string `json:"api,omitempty"`
+	Instance string `json:"instance,omitempty"`
+	Func     string `json:"func,omitempty"`
 }
 
 // --- WebSocket handler ---
@@ -538,10 +555,16 @@ func (c *wsConn) readLoop() {
 	}
 }
 
+// refuseSubscribe answers a subscribe that is not in place with an error
+// naming it.
+func (c *wsConn) refuseSubscribe(sub wsSubscribe, msg string) {
+	_ = c.writeJSON(wsError{Type: "error", Message: msg, API: sub.API, Instance: sub.Instance, Func: sub.Func})
+}
+
 func (c *wsConn) handleSubscribe(sub wsSubscribe) {
 	api := c.handler.registry.Get(sub.API, sub.Instance)
 	if api == nil {
-		c.sendError(fmt.Sprintf("unknown API: %s/%s", sub.API, sub.Instance))
+		c.refuseSubscribe(sub, fmt.Sprintf("unknown API: %s/%s", sub.API, sub.Instance))
 		return
 	}
 
@@ -553,7 +576,7 @@ func (c *wsConn) handleSubscribe(sub wsSubscribe) {
 		}
 	}
 	if watchMeta == nil {
-		c.sendError(fmt.Sprintf("unknown watch function: %s", sub.Func))
+		c.refuseSubscribe(sub, fmt.Sprintf("unknown watch function: %s", sub.Func))
 		return
 	}
 
@@ -575,16 +598,24 @@ func (c *wsConn) handleSubscribe(sub wsSubscribe) {
 		// The API was unregistered between Get and here (a racing unload).
 		delete(c.subs, key)
 		c.mu.Unlock()
-		c.sendError(fmt.Sprintf("unknown API: %s/%s", sub.API, sub.Instance))
+		c.refuseSubscribe(sub, fmt.Sprintf("unknown API: %s/%s", sub.API, sub.Instance))
 		return
 	}
 	c.subs[key] = wsSub{cancel: cancelFn, untrack: untrack}
 	c.mu.Unlock()
 
+	// The acknowledgement goes out once the watch is set up (a factory has
+	// run, an event watch's cursor is placed) and before the push goroutine
+	// exists, so it precedes the subscription's first update.
+	ack := func() {
+		_ = c.writeJSON(wsSubscribed{Type: "subscribed", API: sub.API, Instance: sub.Instance, Func: sub.Func})
+	}
+
 	// Start the push goroutine. loopDone signals the registry when the loop
 	// has actually exited — UnregisterByInstance waits on it before the
 	// module behind the callbacks is destroyed.
 	if watchMeta.BinaryWatch != nil {
+		ack()
 		go func() {
 			defer loopDone()
 			c.pushLoopBinary(subCtx, sub.Func, rate, watchMeta.BinaryWatch)
@@ -592,7 +623,7 @@ func (c *wsConn) handleSubscribe(sub wsSubscribe) {
 	} else if watchMeta.Factory != nil {
 		watchFn, err := watchMeta.Factory(sub.Args)
 		if err != nil {
-			c.sendError(fmt.Sprintf("watch factory error: %v", err))
+			c.refuseSubscribe(sub, fmt.Sprintf("watch factory error: %v", err))
 			cancelFn()
 			loopDone()
 			c.mu.Lock()
@@ -605,11 +636,13 @@ func (c *wsConn) handleSubscribe(sub wsSubscribe) {
 			c.mu.Unlock()
 			return
 		}
+		ack()
 		go func() {
 			defer loopDone()
 			c.pushLoop(subCtx, sub.API, sub.Instance, sub.Func, rate, watchFn, watchMeta.Delta, watchMeta.Events)
 		}()
 	} else {
+		ack()
 		go func() {
 			defer loopDone()
 			c.pushLoop(subCtx, sub.API, sub.Instance, sub.Func, rate, watchMeta.Watch, watchMeta.Delta, watchMeta.Events)
