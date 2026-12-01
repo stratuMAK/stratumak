@@ -3,7 +3,6 @@
 package pnptask
 
 import (
-	"bytes"
 	"fmt"
 	"math"
 	"sync"
@@ -244,26 +243,6 @@ func newJobFixtureOpts(t *testing.T, o fixtureOpts) *jobFixture {
 	o.simulate = true
 	f := newMachineFixtureOpts(t, o)
 	return &jobFixture{machineFixture: f}
-}
-
-// logCapture is a logger sink the control goroutine and the test can share:
-// for the cases whose subject is the sentence a fault is reported with, which
-// the error-id pin cannot carry.
-type logCapture struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (l *logCapture) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.buf.Write(p)
-}
-
-func (l *logCapture) String() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.buf.String()
 }
 
 // newJobFixture is a machine ready to run jobs: enabled, homed and parked inside

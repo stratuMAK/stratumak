@@ -4,7 +4,6 @@ package pnptask
 
 import (
 	"fmt"
-	"math"
 	"testing"
 )
 
@@ -184,16 +183,6 @@ func TestAltSwapAtOccupiedStation(t *testing.T) {
 	if !w.held[1].present || w.held[1].station != 20 || !w.held[1].swap {
 		t.Errorf("swap record = %+v, want the material of station 20, marked as a swap", w.held[1])
 	}
-}
-
-// firstAtXY is the index of the first move commanded to an XY, or -1.
-func firstAtXY(moves []moveCall, x, y float64) int {
-	for i, m := range moves {
-		if math.Abs(m.pos.X-x) < 1e-6 && math.Abs(m.pos.Y-y) < 1e-6 {
-			return i
-		}
-	}
-	return -1
 }
 
 // TestAltSwapSequenceConstraint: while a picker holds swap-removed material,
