@@ -119,6 +119,33 @@ addf pnp.home.drops   servo-thread
 net pnp-homed   pnp.task.homed         => pnp.home.unhomed.in
 net pnp-unhomed pnp.home.unhomed.out   => pnp.home.drops.countup
 
+# X/Y motion instrument (busy, scenegate): "the head stands still" is a claim
+# about every cycle, which two position samples cannot make. moving is up in
+# every servo cycle in which joint 0 or 1 is commanded to move (|vel-cmd|
+# above a floor: with the jerk filter on, a joint standing still drifts to a
+# vel-cmd around 1e-7, and a real move passes 1e-4 mm/s in its first cycles);
+# starts counts its rises. Z is left out: the deferred Z lift (D52) moves the
+# head while it waits.
+load abs    <pnp.xy.absx,pnp.xy.absy>
+load comp   <pnp.xy.movx,pnp.xy.movy>
+load or2    <pnp.xy.moving>
+load updown <pnp.xy.starts>
+addf pnp.xy.absx   servo-thread
+addf pnp.xy.absy   servo-thread
+addf pnp.xy.movx   servo-thread
+addf pnp.xy.movy   servo-thread
+addf pnp.xy.moving servo-thread
+addf pnp.xy.starts servo-thread
+setp pnp.xy.movx.in0 0.0001
+setp pnp.xy.movy.in0 0.0001
+net pnp-x-vel   pnp.mot.joint.0.vel-cmd => pnp.xy.absx.in
+net pnp-y-vel   pnp.mot.joint.1.vel-cmd => pnp.xy.absy.in
+net pnp-x-speed pnp.xy.absx.out         => pnp.xy.movx.in1
+net pnp-y-speed pnp.xy.absy.out         => pnp.xy.movy.in1
+net pnp-x-mov   pnp.xy.movx.out         => pnp.xy.moving.in0
+net pnp-y-mov   pnp.xy.movy.out         => pnp.xy.moving.in1
+net pnp-xy-mov  pnp.xy.moving.out       => pnp.xy.starts.countup
+
 net pnp-p0-close  pnp.task.picker.0.close    => pnp.sim.0.gripper.close
 net pnp-p0-opened pnp.sim.0.gripper.opened   => pnp.task.picker.0.opened
 net pnp-p0-closed pnp.sim.0.gripper.closed   => pnp.task.picker.0.closed

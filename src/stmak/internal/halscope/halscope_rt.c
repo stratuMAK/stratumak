@@ -113,15 +113,15 @@ static int check_trigger(halscope_t *s)
 /*                    BUFFER MANAGEMENT                                */
 /* ------------------------------------------------------------------ */
 
-/* Pick a free buffer for writing (not done_buf, no active readers). */
+/* Pick a free buffer for writing (not the published one, no borrower). */
 static int pick_write_buf(halscope_t *s)
 {
-    int db = atomic_load_explicit(&s->done_buf, memory_order_acquire);
+    int db = HALSCOPE_DONE_BUF(atomic_load_explicit(&s->done, memory_order_seq_cst));
     for (int i = 0; i < HALSCOPE_NUM_BUFFERS; i++) {
         if (i == db)
             continue;
         if (atomic_load_explicit(&s->bufs[i].readers,
-                                 memory_order_acquire) == 0)
+                                 memory_order_seq_cst) == 0)
             return i;
     }
     return -1;
@@ -232,13 +232,16 @@ void halscope_sample(void *arg, long period)
         if (s->samples >= s->rec_len) {
             apply_le_encoding(s);
             write_header(s);
-            s->done_len = sizeof(halscope_sample_header_t) +
+            s->bufs[s->write_buf].len = sizeof(halscope_sample_header_t) +
                           s->samples * s->sample_len * sizeof(double);
-            s->done_ring_start = s->ring_start;
-            atomic_store_explicit(&s->done_buf, s->write_buf,
-                                  memory_order_release);
-            atomic_fetch_add_explicit(&s->done_gen, 1,
-                                      memory_order_release);
+            s->bufs[s->write_buf].ring_start = s->ring_start;
+            /* 30 bits of generation, never 0: done == 0 means none yet */
+            s->done_gen = (s->done_gen + 1) & 0x3fffffffu;
+            if (s->done_gen == 0)
+                s->done_gen = 1;
+            atomic_store_explicit(&s->done,
+                                  (s->done_gen << 2) | (unsigned)s->write_buf,
+                                  memory_order_seq_cst);
             atomic_store_explicit(&s->state, HALSCOPE_ST_DONE,
                                   memory_order_release);
         }
@@ -278,8 +281,8 @@ halscope_t *halscope_alloc(int num_samples)
     s->trig.channel = -1;
     atomic_init(&s->state, HALSCOPE_ST_IDLE);
     atomic_init(&s->continuous, 0);
-    atomic_init(&s->done_buf, -1);
-    atomic_init(&s->done_gen, 0);
+    atomic_init(&s->done, 0);
+    s->done_gen = 0;
 
     int buf_cap = sizeof(halscope_sample_header_t) +
                   num_samples * HALSCOPE_MAX_CHANNELS * sizeof(double);

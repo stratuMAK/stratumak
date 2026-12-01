@@ -7,45 +7,56 @@ package task
 // calls when it encounters M100-M199 during execution.
 
 /*
+#include <stdint.h>
 #include "task_interp_shim.h"
 
 // Forward declaration of the Go callback.
-extern void goMcodeCallback(int num, double arg1, double arg2);
+extern void goMcodeCallback(uintptr_t ctx, int num, double arg1, double arg2);
 
-// C trampoline that matches the user_defined_function signature.
-static void mcode_trampoline(int num, double arg1, double arg2) {
-    goMcodeCallback(num, arg1, arg2);
+// C trampoline that matches the user_defined_function signature. ctx is the
+// interpreter's user_defined_ctx: a cgo.Handle of the Canon of the task that
+// owns this interpreter.
+static void mcode_trampoline(void *ctx, int num, double arg1, double arg2) {
+    goMcodeCallback((uintptr_t)ctx, num, arg1, arg2);
 }
 
 // Register the trampoline for a given slot.
 static void register_mcode_slot(void *handle, int idx) {
     interp_set_user_defined_function(handle, idx, mcode_trampoline);
 }
+
+// The handle travels as an integer: a cgo.Handle is no Go pointer.
+static void set_mcode_ctx(void *handle, uintptr_t ctx) {
+    interp_set_user_defined_ctx(handle, (void *)ctx);
+}
 */
 import "C"
 import (
-	"sync/atomic"
+	"log/slog"
+	"runtime/cgo"
 )
-
-// activeCanonPtr stores the Canon instance for C callbacks that lack a ctx parameter.
-// Set before interpreter Read/Execute, cleared after.
-var activeCanonPtr atomic.Pointer[Canon]
 
 // goMcodeCallback is called from the interpreter (via C trampoline) when
 // M100-M199 is encountered during Read/Execute. num is 0-99 (= mcode - 100).
+// ctx names the Canon of the task whose interpreter it is: each instance's
+// M-codes go to its own task, however many run in the process.
 //
 //export goMcodeCallback
-func goMcodeCallback(num C.int, arg1, arg2 C.double) {
+func goMcodeCallback(ctx C.uintptr_t, num C.int, arg1, arg2 C.double) {
 	mcode := int32(num) + 100
-	p := float64(arg1)
-	q := float64(arg2)
-
-	// Get the active canon instance (set per-thread via cgo.Handle).
-	// The canon's task has the mcode handler.
-	canon := activeCanon()
-	if canon == nil {
+	if ctx == 0 {
+		// Cannot happen: the slots and the ctx are registered together. Said
+		// out loud anyway: the interpreter carries on as if it had run.
+		slog.Error("task: M-code reached an interpreter without its task; not run", "mcode", mcode)
 		return
 	}
+	canon, ok := cgo.Handle(ctx).Value().(*Canon)
+	if !ok || canon == nil {
+		slog.Error("task: M-code context holds no canon; not run", "mcode", mcode)
+		return
+	}
+	p := float64(arg1)
+	q := float64(arg2)
 
 	// Drain the motion queue (flush chained readahead + WaitForMotion) before
 	// the M-code handler starts — 2.9 emcSystemCmdHelper: "we call FINISH()
@@ -61,30 +72,17 @@ func goMcodeCallback(num C.int, arg1, arg2 C.double) {
 	})
 }
 
-// RegisterMcodeSlot registers the Go callback trampoline in the interpreter
-// for a specific M-code slot (0-99, corresponding to M100-M199).
-func (i *CInterp) RegisterMcodeSlot(idx int) {
-	C.register_mcode_slot(i.handle, C.int(idx))
-}
-
-// RegisterAllMcodeSlots registers the Go trampoline for all 100 M-code slots.
-func (i *CInterp) RegisterAllMcodeSlots() {
+// RegisterAllMcodeSlots registers the Go trampoline for all 100 M-code slots
+// (M100-M199), dispatching to canon. The handle that carries it lives until
+// Destroy; registering again replaces it.
+func (i *CInterp) RegisterAllMcodeSlots(canon *Canon) {
+	h := cgo.NewHandle(canon)
+	C.set_mcode_ctx(i.handle, C.uintptr_t(h))
+	if i.mcodeCtx != 0 {
+		i.mcodeCtx.Delete()
+	}
+	i.mcodeCtx = h
 	for idx := 0; idx < mcodeHandlerNum; idx++ {
 		C.register_mcode_slot(i.handle, C.int(idx))
 	}
-}
-
-// activeCanon returns the Canon instance for the current interpreter execution.
-func activeCanon() *Canon {
-	return activeCanonPtr.Load()
-}
-
-// setActiveCanon stores the canon pointer for C callbacks during interp execution.
-func setActiveCanon(c *Canon) {
-	activeCanonPtr.Store(c)
-}
-
-// clearActiveCanon removes the active canon pointer.
-func clearActiveCanon() {
-	activeCanonPtr.Store(nil)
 }

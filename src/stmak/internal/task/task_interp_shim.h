@@ -104,7 +104,9 @@ void interp_set_canon_callbacks(void *handle, const canon_callbacks_t *cb);
 // Register a user-defined function slot in the interpreter.
 // The slot will call the provided function pointer when M(100+idx) is encountered.
 void interp_set_user_defined_function(void *handle, int idx,
-    void (*fn)(int num, double arg1, double arg2));
+    void (*fn)(void *ctx, int num, double arg1, double arg2));
+// The ctx every M100-M199 handler call of this interpreter is passed.
+void interp_set_user_defined_ctx(void *handle, void *ctx);
 
 // Active G/M codes and settings
 // These copy the interpreter's internal arrays into caller-provided buffers.

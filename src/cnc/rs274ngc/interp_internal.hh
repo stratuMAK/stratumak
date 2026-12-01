@@ -842,6 +842,7 @@ struct setup
     // (moved from globals to support multiple Interp instances)
     int task_mode;  // 0 = preview, 1 = task (replaces global _task)
     USER_DEFINED_FUNCTION_TYPE user_defined_function[USER_DEFINED_FUNCTION_NUM];
+    void *user_defined_ctx;  // passed to every user_defined_function call
 
     // INI accessor callback struct — when set, used instead of file-based
     // INI lookups for init() and runtime #<_ini[SEC]KEY> named parameters.

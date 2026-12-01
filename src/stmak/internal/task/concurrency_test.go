@@ -145,9 +145,11 @@ func waitIdle(t *testing.T, task *Task) {
 // PostWait -> executeMDI), which then blocked enqueueing into its own full
 // queue. With the finishMDI handoff the chain runs off-sequencer and drains.
 func TestMDIChain_ExpandsPastQueueSize(t *testing.T) {
+	// The fake interpreter's callbacks run only once the task exists (an MDI
+	// drives them), and they enqueue to this task.
+	var task *Task
 	fi := &fakeInterp{}
 	fi.onExecuteString = func(cmd string) (int, error) {
-		task := activeCanon().task
 		switch cmd {
 		case "first":
 			// Keep the sequencer busy long enough for the second MDI to queue.
@@ -160,7 +162,7 @@ func TestMDIChain_ExpandsPastQueueSize(t *testing.T) {
 		}
 		return InterpOK, nil
 	}
-	task := newMDITask(t, fi)
+	task = newMDITask(t, fi)
 
 	if err := task.MDI("first"); err != nil {
 		t.Fatalf("MDI(first): %v", err)
@@ -183,9 +185,11 @@ func TestMDIChain_ExpandsPastQueueSize(t *testing.T) {
 // be unwedged by Abort. Abort's signal phase runs without cmdMu — if Abort
 // queued on cmdMu first, this would deadlock permanently.
 func TestAbort_UnblocksBackpressuredMDI(t *testing.T) {
+	// The fake interpreter's callbacks run only once the task exists (an MDI
+	// drives them), and they enqueue to this task.
+	var task *Task
 	fi := &fakeInterp{}
 	fi.onExecuteString = func(cmd string) (int, error) {
-		task := activeCanon().task
 		// Sequencer executes the dwell (stalls ~10s), everything after piles
 		// up in interpQueue until EnqueueCmd blocks.
 		_ = task.EnqueueCmd(&DwellCmd{Seconds: 10})
@@ -194,7 +198,7 @@ func TestAbort_UnblocksBackpressuredMDI(t *testing.T) {
 		}
 		return InterpOK, nil
 	}
-	task := newMDITask(t, fi)
+	task = newMDITask(t, fi)
 
 	mdiDone := make(chan error, 1)
 	go func() { mdiDone <- task.MDI("wedge") }()
@@ -305,15 +309,17 @@ func TestStartSequencer_Concurrent(t *testing.T) {
 // changes from many goroutines at once. It asserts nothing beyond "no panic,
 // no deadlock, no data race" — the race detector does the real work.
 func TestConcurrentCommandStorm(t *testing.T) {
+	// The fake interpreter's callbacks run only once the task exists (an MDI
+	// drives them), and they enqueue to this task.
+	var task *Task
 	fi := &fakeInterp{}
 	fi.onExecuteString = func(cmd string) (int, error) {
-		task := activeCanon().task
 		for i := 0; i < 8; i++ {
 			_ = task.EnqueueCmd(&LinearMoveCmd{ID: int32(i + 1)})
 		}
 		return InterpOK, nil
 	}
-	task := newMDITask(t, fi)
+	task = newMDITask(t, fi)
 
 	// Each caller runs a fixed number of times, so what the case exercises
 	// does not shrink with a loaded host the way a wall-clock duration does.

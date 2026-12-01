@@ -548,9 +548,20 @@ func (t *Task) SetState(state int32) error {
 
 // setState is the cmdMu-serialized body of SetState.
 func (t *Task) setState(state int32) error {
+	target := TaskState(state)
+	if target == StateEstop {
+		// The estop request goes out first (user-enable-out low), before the
+		// state says Estop and before the teardown -- 2.9's
+		// emcTaskSetState(ESTOP) also starts with emcAuxEstopOn(). The estop
+		// state follows emc-enable-in (monitor.checkEstop): committed while
+		// user-enable-out was still high, it read as an estop already cleared
+		// and turned into estop-reset by itself, and the EstopOn arriving
+		// after the teardown then dropped the machine back into estop, past
+		// an estop reset made in between (runtest task-machine-ui-disable).
+		_ = t.io.EstopOn()
+	}
 	t.mu.Lock()
 
-	target := TaskState(state)
 	switch target {
 	case StateEstop:
 		wasOn := t.state == StateOn
@@ -588,7 +599,6 @@ func (t *Task) setState(state int32) error {
 			_ = t.io.LubeOff()
 			t.restartSequencer(InterpIdle, ExecDone)
 		}
-		_ = t.io.EstopOn()
 
 		t.mu.Lock()
 		t.floodOn = false
@@ -1502,10 +1512,6 @@ func (t *Task) finishMDI(gen uint64) {
 		// something (motion or another queue-buster, which always leaves
 		// call_level > 0), drain it via mdiDoneCmd and re-enter.
 		for t.interp.CallLevel() > 0 {
-			// The continuation fires canon callbacks (the sub's queued moves,
-			// probes, M-codes); point them at this task's canon, as executeMDI
-			// and runProgram do before driving the interpreter.
-			setActiveCanon(t.canon)
 			before := t.canon.enqueued()
 			_, err := t.interp.Execute()
 			if err == nil {
@@ -1613,9 +1619,6 @@ func (t *Task) executeMDI(command string) error {
 	t.setInterpState(InterpReading)
 
 	interp := t.interp
-
-	// Set active canon for M-code callbacks (no ctx parameter).
-	setActiveCanon(t.canon)
 
 	// Sync canon endpoint from actual machine position before interp synch,
 	// matching C canon's GET_EXTERNAL_POSITION which reads from STAT.
@@ -1847,7 +1850,6 @@ func (t *Task) runStartupCode() {
 		return
 	}
 	interp := t.interp
-	setActiveCanon(t.canon)
 	t.logger.Info("running startup code", "code", t.startupCode)
 	rc, err := interp.ExecuteString(t.startupCode)
 	for err == nil && rc == InterpExecuteFinish {
@@ -1879,10 +1881,6 @@ func (t *Task) runProgram(interp Interpreter, startLine int32, runDone chan stru
 		// interpreter, so interp.Close/Reset is now safe (waitRunProgramDone).
 		close(runDone)
 	}()
-
-	// Set active canon for M-code callbacks (no ctx parameter).
-	setActiveCanon(t.canon)
-	defer clearActiveCanon()
 
 	// A fresh run must not inherit the previous run's M1xx handler result: the
 	// interpreter stores it into #5399 whenever a user-defined M-code appears
