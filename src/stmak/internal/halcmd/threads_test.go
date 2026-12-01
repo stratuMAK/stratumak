@@ -461,22 +461,11 @@ func TestCreateThreadRejectsSubMicrosecondPeriod(t *testing.T) {
 	_ = ThreadDelete(ok)
 }
 
-// waitCycleAdvance waits until every thread has completed a full cycle that
-// started after the call. WaitCycleAdvance gives up after a bound of its own
-// (two periods, 100 ms at least); on a loaded host a thread can take longer,
-// and its timeout only means "not yet" -- so it is asked again, under a hang
-// guard. A thread that does not cycle at all still fails the case.
+// waitCycleAdvance is the cycle barrier, which has no timeout of its own: a
+// thread that never cycles hangs the case until the test binary's timeout.
 func waitCycleAdvance(t *testing.T, when string) {
 	t.Helper()
-	deadline := time.Now().Add(60 * time.Second)
-	for {
-		err := WaitCycleAdvance()
-		if err == nil {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Errorf("WaitCycleAdvance %s: %v", when, err)
-			return
-		}
+	if err := WaitCycleAdvance(); err != nil {
+		t.Errorf("WaitCycleAdvance %s: %v", when, err)
 	}
 }

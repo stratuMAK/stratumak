@@ -413,8 +413,10 @@ extern int hal_del_functs_by_comp_ex(int comp_id, char *err, int errlen);
     the guarantee holds in multi-rate configurations.  Used after removing
     functions from threads (nothing still executes them) and between the two
     module stop phases (what Stop() wrote has been put on the wire).
-    Returns 0 on success, -ETIMEDOUT after two periods of the slowest thread
-    (100ms floor). */
+    It has no timeout: a thread that is late is waited for, only one that has
+    left the thread list (stopped) counts as done without the advance, and
+    one that has not finished a cycle for a second is reported once a second.
+    Returns 0. */
 extern int hal_wait_cycle_advance(void);
 
 /** Allocates a HAL component structure */

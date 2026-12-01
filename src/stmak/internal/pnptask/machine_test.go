@@ -2354,6 +2354,41 @@ func TestIdleWorkDetector(t *testing.T) {
 	want("an output at a deadline that came with the idle wake", 2)
 }
 
+// TestLatchTakenInAnActionIsServedAtItsEnd: a tray reset pressed while an
+// action ticks the loop -- here the home, which the step runs after it has
+// applied the resets -- is latched by a tick inside the action, whose ring it
+// takes. The step that follows the action applies it on the frame the action
+// ended with; it does not wait for another ring, which may never come
+// (runtest pnptask/homing: "tray declared full" on the idle wake, 0.1 s late).
+func TestLatchTakenInAnActionIsServedAtItsEnd(t *testing.T) {
+	m, c, mot := loopByHand(t, 100000)
+	m.pins.machineOn.Set(true)
+	c.enabled = true
+	mot.st.Enabled = 1
+	m.rt.invoke()
+	c.sample()
+	c.rise.home = true
+	tr := &m.pins.trays[0]
+	resets := tr.resets.Get()
+
+	inner, runs := m.rt.runRT, 0
+	m.rt.runRT = func() {
+		runs++
+		tr.setFull.Set(runs == 1) // a pulse in the home's first wait
+		inner()
+	}
+	c.stepThrough()
+	if runs < 2 {
+		t.Fatalf("the home ran %d servo cycles, want the action to tick the loop", runs)
+	}
+	if !c.allHomed() {
+		t.Fatalf("the home did not complete: %v, error-id %d", mot.callList(), m.rt.in.latch.id)
+	}
+	if got := tr.resets.Get(); got != resets+1 {
+		t.Errorf("tray resets = %d after the home, want %d: the set-full pressed during it is still pending", got, resets+1)
+	}
+}
+
 // TestModelOnThePinsWithItsCommand: what the step recorded in the model goes
 // out with the commit a wait starts on, in the servo cycle that carries the
 // command it follows from -- not after the wait, a wake later.

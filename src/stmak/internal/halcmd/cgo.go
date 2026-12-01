@@ -1262,9 +1262,15 @@ static int hal_shim_save(const char *type, char *buf, int buf_size) {
         return -EINVAL;
     }
 
+// Every use is under the HAL mutex: a full buffer releases it before it
+// returns (holding it would hang every later HAL call, the cycle barrier
+// among them, for good).
 #define SAVE_LINE(fmt, ...) do { \
     snprintf(tmp, sizeof(tmp), fmt, ##__VA_ARGS__); \
-    if (buf_write_line(buf, &pos, buf_size, tmp) != 0) return -ENOSPC; \
+    if (buf_write_line(buf, &pos, buf_size, tmp) != 0) { \
+        rtapi_mutex_give(&(hal_data->mutex)); \
+        return -ENOSPC; \
+    } \
     count++; \
 } while (0)
 
