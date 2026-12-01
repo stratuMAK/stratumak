@@ -819,6 +819,44 @@ func TestProgramOpen_AnyModeAnyState(t *testing.T) {
 // emcStatus->task.file, and re-opens it on the next run. Clearing it here left
 // every UI without a title, without a run gate, and without a way back but
 // re-opening the file by hand.
+// estopOrderIO notes the task state at the estop request.
+type estopOrderIO struct {
+	*mockIO
+	task    *Task
+	stateAt TaskState
+	calls   int
+}
+
+func (e *estopOrderIO) EstopOn() error {
+	e.task.mu.Lock()
+	e.stateAt = e.task.state
+	e.task.mu.Unlock()
+	e.calls++
+	return e.mockIO.EstopOn()
+}
+
+// TestSetState_EstopRequestBeforeState: a commanded estop drops
+// user-enable-out before the state says Estop. The estop state follows
+// emc-enable-in: Estop with the request still high reads as an estop already
+// cleared (monitor.checkEstop turns it into estop-reset), and the late request
+// then knocked a following estop reset back into estop.
+func TestSetState_EstopRequestBeforeState(t *testing.T) {
+	task, _, io := newTestTask(t)
+	bringUp(t, task)
+	eio := &estopOrderIO{mockIO: io, task: task}
+	task.io = eio
+
+	if err := task.SetState(int32(StateEstop)); err != nil {
+		t.Fatalf("SetState(Estop): %v", err)
+	}
+	if eio.calls != 1 {
+		t.Fatalf("EstopOn called %d times, want once", eio.calls)
+	}
+	if eio.stateAt != StateOn {
+		t.Errorf("the estop request went out with the state already %s, want it before the state changed (On)", eio.stateAt)
+	}
+}
+
 func TestSetState_EstopKeepsLoadedProgram(t *testing.T) {
 	dir := t.TempDir()
 	pathres.SetDefaultForTest(t, dir)
