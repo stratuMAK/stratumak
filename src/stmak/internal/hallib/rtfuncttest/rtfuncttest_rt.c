@@ -67,6 +67,19 @@ void rtft_check(void *arg, long period)
 // rather than something cgo derives from the function name.
 const stmak_hal_funct_t rtft_check_fp = rtft_check;
 
+void rtft_gate(void *arg, long period)
+{
+    rtft_gate_t *g = (rtft_gate_t *)arg;
+    (void)period;
+    g->entered++;
+    while (g->hold) {
+        // spin: the thread is busy, not blocked
+    }
+    g->passed++;
+}
+
+const stmak_hal_funct_t rtft_gate_fp = rtft_gate;
+
 // --- init-time helpers -----------------------------------------------------
 
 size_t rtft_size(int npolys, int npoints)

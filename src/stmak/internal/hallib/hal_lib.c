@@ -67,6 +67,7 @@
 #include <stdarg.h>
 #include <stdio.h>		/* vsnprintf() for hal_report() */
 #include <string.h>		/* strncpy() for hal_report() */
+#include <stdlib.h>		/* the cycle barrier's and retired entries' arrays */
 #include <time.h>
 #include <signal.h>
 
@@ -2324,10 +2325,68 @@ int hal_add_funct_to_thread_ex(const char *funct_name, const char *thread_name,
     return 0;
 }
 
+/* Taking a function off a running thread.  The thread walks its list
+   without the HAL mutex, and may stand on the entry being removed: inside its
+   function, or about to read it.  So an entry taken off is unlinked from its
+   neighbours but keeps its own forward link and its contents -- a cycle
+   standing on it calls what it was going to call and walks on into the list
+   -- and it is cleared and recycled only after the cycle barrier
+   (free_retired), when no cycle that could have reached it is still
+   running.  Several retired in one go chain correctly: each keeps the link
+   it had when it was taken off, which leads on to the list's root.  (The
+   generic list_remove_entry self-links the entry: a cycle standing on it
+   would walk it forever, and free_funct_entry_struct zeroes it and moves it
+   to the free list under the cycle's feet.) */
+struct retired_entries {
+    hal_funct_entry_t **v;
+    int n, cap;
+};
+
+static void wait_threads_advance(const char *why);
+
+/* Caller holds the HAL mutex. */
+static int retire_funct_entry(struct retired_entries *r, hal_funct_entry_t *e)
+{
+    if (r->n == r->cap) {
+	int cap = r->cap ? 2 * r->cap : 8;
+	hal_funct_entry_t **v = realloc(r->v, cap * sizeof(*v));
+	if (v == NULL)
+	    return -1;
+	r->v = v;
+	r->cap = cap;
+    }
+    hal_list_t *entry = &e->links;
+    hal_list_t *prev = entry->prev, *next = entry->next;
+    prev->next = next;
+    next->prev = prev;
+    /* entry->next stays: a cycle on this entry walks on to next. */
+    __sync_synchronize();
+    r->v[r->n++] = e;
+    return 0;
+}
+
+/* Caller does not hold the HAL mutex.  Waits for the cycle barrier, then
+   frees what was retired. */
+static void free_retired(struct retired_entries *r)
+{
+    int i;
+    if (r->n > 0) {
+	wait_threads_advance("function removal");
+	rtapi_mutex_get(&(hal_data->mutex));
+	for (i = 0; i < r->n; i++)
+	    free_funct_entry_struct(r->v[i]);
+	rtapi_mutex_give(&(hal_data->mutex));
+    }
+    free(r->v);
+    r->v = NULL;
+    r->n = r->cap = 0;
+}
+
 /* hal_del_functs_by_comp removes all functions owned by comp_id from all
    threads.  Returns the number of functions removed on success, or a
-   negative errno on error.  After calling this, the caller should wait
-   for all thread cycle_counts to advance before freeing module resources. */
+   negative errno on error.  It returns once no thread executes any of them
+   any more: the entries are freed past the cycle barrier
+   (retire_funct_entry), so the caller may free what the functions use. */
 int hal_del_functs_by_comp(int comp_id)
 {
     return hal_del_functs_by_comp_ex(comp_id, NULL, 0);
@@ -2346,6 +2405,8 @@ int hal_del_functs_by_comp_ex(int comp_id, char *err, int errlen)
 	return -EINVAL;
     }
 
+    struct retired_entries retired = {0};
+
     rtapi_mutex_get(&(hal_data->mutex));
 
     /* walk all threads */
@@ -2359,9 +2420,12 @@ int hal_del_functs_by_comp_ex(int comp_id, char *err, int errlen)
 	    funct = funct_entry->funct_ptr;
 	    if (funct->owner_ptr != NULL &&
 		funct->owner_ptr->comp_id == comp_id) {
-		list_remove_entry(list_entry);
-		funct->users--;
-		free_funct_entry_struct(funct_entry);
+		if (retire_funct_entry(&retired, funct_entry) < 0) {
+		    rtapi_mutex_give(&(hal_data->mutex));
+		    free_retired(&retired);
+		    hal_report(err, errlen, "del_functs_by_comp: out of memory");
+		    return -ENOMEM;
+		}
 		removed++;
 	    }
 	    list_entry = next_entry;
@@ -2370,76 +2434,140 @@ int hal_del_functs_by_comp_ex(int comp_id, char *err, int errlen)
     }
 
     rtapi_mutex_give(&(hal_data->mutex));
+    free_retired(&retired);
     return removed;
 }
 
-/* hal_wait_cycle_advance waits until every thread has completed a full cycle
+/* wait_threads_advance waits until every thread has completed a full cycle
    that STARTED after this call was entered.  Each thread is measured against
-   its own counter: a single shared baseline (the old interface took the
+   its own counter: a single shared baseline (an old interface took the
    maximum across threads) can never be reached by any thread slower than the
-   fastest one, so in a multi-rate configuration the wait would always time
-   out and the guarantee silently degraded to a fixed sleep.
+   fastest one.
 
    cycle_count is incremented at the END of a cycle, so an advance of one may
    be a cycle that was already in flight — and had already run its functions —
    when the caller's writes landed.  Only the second increment proves a cycle
    that observed those writes has run to completion, hence the +2.
 
-   The timeout is sized from the slowest thread (two of its periods plus a
-   scheduling margin) with a 100ms floor.  A thread that disappears from the
-   thread list while waiting is complete by definition: deleted threads run
-   nothing.  Returns 0 on success, -ETIMEDOUT otherwise. */
-#define HAL_CYCLE_WAIT_MAX_THREADS 32
+   It is the barrier in front of freeing what RT functions use (unload,
+   shutdown), so it has no timeout: giving up on a thread that is merely late
+   — a loaded host, a non-RT build serialising its threads — and freeing
+   anyway is a use-after-free in the servo thread.  The one way out short of
+   the advance is a thread that has provably stopped: one that left the
+   thread list, which happens under the HAL mutex together with joining its
+   task (hal_thread_delete, the exit path), so it runs nothing any more.  A
+   thread that has not finished a cycle for a second is reported, once a
+   second, and still waited for: a hung RT function is a broken machine, and
+   freeing what it is executing does not make it less broken. */
+static long long monotonic_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
 
-int hal_wait_cycle_advance(void)
+struct waited_thread {
+    hal_thread_t *thread;	/* NULL: done */
+    unsigned int base, last;
+    long long moved_ms, warned_ms;
+};
+
+static void wait_threads_advance(const char *why)
 {
     hal_thread_t *thread;
-    hal_thread_t *waited[HAL_CYCLE_WAIT_MAX_THREADS];
-    unsigned int base[HAL_CYCLE_WAIT_MAX_THREADS];
-    long long timeout_us = 100000; /* floor: 100ms */
-    long long elapsed_us = 0;
-    int n = 0, j;
+    struct waited_thread *w = NULL;
+    long long now;
+    int n, j;
 
-    if (hal_data == 0) return 0;
-
-    rtapi_mutex_get(&(hal_data->mutex));
-    thread = hal_data->thread_list_ptr;
-    while (thread != NULL && n < HAL_CYCLE_WAIT_MAX_THREADS) {
-	long long need_us = 2 * (thread->period / 1000) + 100000;
-	waited[n] = thread;
-	base[n] = __sync_fetch_and_add(&thread->cycle_count, 0);
-	n++;
-	if (need_us > timeout_us) timeout_us = need_us;
-	thread = thread->next_ptr;
+    /* Every thread is tracked, however many there are: one left out would
+       be a thread the barrier claims to have waited for.  The list is
+       counted and taken under the mutex in one go; the allocation is made
+       outside it and retried should the list have grown meanwhile. */
+    for (;;) {
+	int count = 0;
+	rtapi_mutex_get(&(hal_data->mutex));
+	for (thread = hal_data->thread_list_ptr; thread != NULL; thread = thread->next_ptr)
+	    count++;
+	rtapi_mutex_give(&(hal_data->mutex));
+	if (count == 0) {
+	    free(w);
+	    return;
+	}
+	free(w);
+	w = calloc(count, sizeof(*w));
+	if (w == NULL) {
+	    /* No memory to track the threads: try again.  Returning would
+	       claim a barrier that has not been waited for. */
+	    rtapi_print_msg(RTAPI_MSG_ERR, "HAL: %s: out of memory for the cycle barrier, retrying\n", why);
+	    usleep(1000);
+	    continue;
+	}
+	rtapi_mutex_get(&(hal_data->mutex));
+	now = monotonic_ms();
+	n = 0;
+	for (thread = hal_data->thread_list_ptr; thread != NULL && n < count; thread = thread->next_ptr) {
+	    w[n].thread = thread;
+	    w[n].base = w[n].last = __sync_fetch_and_add(&thread->cycle_count, 0);
+	    w[n].moved_ms = w[n].warned_ms = now;
+	    n++;
+	}
+	int grown = thread != NULL;
+	rtapi_mutex_give(&(hal_data->mutex));
+	if (!grown)
+	    break;
     }
-    rtapi_mutex_give(&(hal_data->mutex));
 
     for (;;) {
 	int all_advanced = 1;
 	rtapi_mutex_get(&(hal_data->mutex));
+	now = monotonic_ms();
 	for (j = 0; j < n; j++) {
 	    int present = 0;
-	    thread = hal_data->thread_list_ptr;
-	    while (thread != NULL) {
-		if (thread == waited[j]) {
+	    if (w[j].thread == NULL)
+		continue;
+	    for (thread = hal_data->thread_list_ptr; thread != NULL; thread = thread->next_ptr) {
+		if (thread == w[j].thread) {
 		    present = 1;
 		    break;
 		}
-		thread = thread->next_ptr;
 	    }
-	    if (!present) continue;
-	    unsigned int c = __sync_fetch_and_add(&waited[j]->cycle_count, 0);
-	    if (c - base[j] < 2) {  /* unsigned, wrap-safe */
-		all_advanced = 0;
-		break;
+	    if (!present) {
+		w[j].thread = NULL;	/* stopped: runs nothing any more */
+		continue;
+	    }
+	    unsigned int c = __sync_fetch_and_add(&w[j].thread->cycle_count, 0);
+	    if (c - w[j].base >= 2) {	/* unsigned, wrap-safe */
+		w[j].thread = NULL;
+		continue;
+	    }
+	    all_advanced = 0;
+	    if (c != w[j].last) {
+		w[j].last = c;
+		w[j].moved_ms = w[j].warned_ms = now;
+	    } else if (now - w[j].warned_ms >= 1000) {
+		w[j].warned_ms = now;
+		rtapi_print_msg(RTAPI_MSG_WARN,
+		    "HAL: %s: thread '%s' has not completed a cycle for %lld ms, still waiting\n",
+		    why, w[j].thread->name, now - w[j].moved_ms);
 	    }
 	}
 	rtapi_mutex_give(&(hal_data->mutex));
-	if (all_advanced) return 0;
-	if (elapsed_us >= timeout_us) return -ETIMEDOUT;
+	if (all_advanced) {
+	    free(w);
+	    return;
+	}
 	usleep(100);
-	elapsed_us += 100;
     }
+}
+
+/* hal_wait_cycle_advance: the cycle barrier (wait_threads_advance).  It
+   returns once every thread has run a full cycle after the call, or left the
+   thread list; it does not give up.  Always 0. */
+int hal_wait_cycle_advance(void)
+{
+    if (hal_data == 0) return 0;
+    wait_threads_advance("cycle barrier");
+    return 0;
 }
 
 int hal_del_funct_from_thread(const char *funct_name, const char *thread_name)
@@ -2519,12 +2647,16 @@ int hal_del_funct_from_thread_ex(const char *funct_name,
 	}
 	funct_entry = (hal_funct_entry_t *) list_entry;
 	if (funct_entry->funct_ptr == funct) {
-	    /* this funct entry points to our funct, unlink */
-	    list_remove_entry(list_entry);
-	    /* and delete it */
-	    free_funct_entry_struct(funct_entry);
-	    /* done */
+	    /* this funct entry points to our funct: unlink it, and free it
+	       once no cycle can still stand on it (retire_funct_entry) */
+	    struct retired_entries retired = {0};
+	    if (retire_funct_entry(&retired, funct_entry) < 0) {
+		rtapi_mutex_give(&(hal_data->mutex));
+		hal_report(err, errlen, "delf: out of memory");
+		return -ENOMEM;
+	    }
 	    rtapi_mutex_give(&(hal_data->mutex));
+	    free_retired(&retired);
 	    return 0;
 	}
 	/* try next one */
@@ -2563,8 +2695,6 @@ int hal_stop_threads(void)
 
 int hal_stop_threads_ex(char *err, int errlen)
 {
-    void *next; int retries;
-
     if (hal_data == 0) {
 	hal_report(err, errlen, "stop_threads called before init");
 	return -EINVAL;
@@ -2579,34 +2709,13 @@ int hal_stop_threads_ex(char *err, int errlen)
     hal_data->threads_running = 0;
     __sync_synchronize();
 
-    /* Wait for all threads to complete their current cycle and go idle.
-       Poll up to 200 times at 1ms intervals (200ms max). At a typical
-       1kHz servo rate this gives ~200 periods for the thread to see the
-       flag and finish its current function list. */
-    for (retries = 200; retries > 0; retries--) {
-	int all_idle = 1;
-	rtapi_mutex_get(&(hal_data->mutex));
-	next = hal_data->thread_list_ptr;
-	while (next != 0) {
-	    hal_thread_t *t = next;
-	    if (!t->idle) {
-		all_idle = 0;
-		break;
-	    }
-	    next = t->next_ptr;
-	}
-	rtapi_mutex_give(&(hal_data->mutex));
-	if (all_idle) break;
-	{
-	    struct timespec ts = {0, 1000000}; /* 1ms */
-	    nanosleep(&ts, NULL);
-	}
-    }
-
-    if (retries == 0) {
-	rtapi_print_msg(RTAPI_MSG_WARN,
-	    "HAL: WARNING: stop_threads timed out waiting for threads to go idle\n");
-    }
+    /* No thread runs a function once a cycle that started after the flag
+       was cleared has completed: that cycle saw it clear, and so does every
+       later one.  The cycle barrier waits for exactly that, as long as it
+       takes (the callers free what the functions use next); a thread's idle
+       flag cannot tell it, since a thread that read the flag set just before
+       it was cleared marks itself busy only after that read. */
+    wait_threads_advance("stop threads");
 
     rtapi_print_msg(RTAPI_MSG_DBG, "HAL: threads stopped\n");
     return 0;

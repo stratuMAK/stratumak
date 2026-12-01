@@ -67,7 +67,9 @@ func StartThreads() error {
 
 // StopThreads stops all HAL realtime threads.
 // This should be called before any component that is part of a system exits.
-// Equivalent to "halcmd stop".
+// Equivalent to "halcmd stop". When it returns, no thread executes a function
+// any more: it waits, without a timeout, for the cycle barrier of
+// WaitCycleAdvance after clearing the run flag.
 func StopThreads() error {
 	return halStopThreads()
 }
@@ -175,7 +177,9 @@ func UnloadAll(exceptCompID int) error {
 }
 
 // DelFunctsByComp removes all functions owned by comp_id from all threads.
-// Returns the number of functions removed.
+// Returns the number of functions removed. It returns once no thread executes
+// any of them any more (it waits for the cycle barrier of WaitCycleAdvance when
+// it removed any), so the caller may free what they use.
 func DelFunctsByComp(compID int) (int, error) {
 	return halDelFunctsByComp(compID)
 }
@@ -185,7 +189,11 @@ func DelFunctsByComp(compID int) (int, error) {
 // its own counter.  After it returns, no thread is still executing a function
 // removed before the call, and values written before the call have been
 // processed by every thread's functions (put on the wire, for a transport).
-// Returns an error on timeout (two periods of the slowest thread, 100ms floor).
+// It has no timeout: it is the barrier in front of freeing what RT functions
+// use, and a thread that is merely late must not be taken for done. A thread
+// that leaves the thread list (deleted, its task joined) counts as done; one
+// that has not finished a cycle for a second is reported once a second while
+// it is waited for. An error only without HAL (no cgo).
 func WaitCycleAdvance() error {
 	return halWaitCycleAdvance()
 }
