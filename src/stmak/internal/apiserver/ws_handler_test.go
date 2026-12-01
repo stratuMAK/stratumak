@@ -476,7 +476,9 @@ func TestWatchConcurrentSubscriptions(t *testing.T) {
 		if err := json.Unmarshal(data, &update); err != nil {
 			t.Fatalf("unmarshal update: %v", err)
 		}
-		counts[update.Func]++
+		if update.Type == "update" { // not the acknowledgements, which name the func too
+			counts[update.Func]++
+		}
 	}
 	t.Logf("received: fast=%d slow=%d", counts["fast"], counts["slow"])
 }

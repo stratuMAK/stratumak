@@ -52,6 +52,12 @@ describe('subscribe acknowledgement', () => {
     await expect(p).rejects.toThrow('closed');
   });
 
+  it('rejects a subscribe on a socket already closed', async () => {
+    const { c, ws } = await connected();
+    ws.serverClose();
+    await expect(c.subscribe('watch_items', 50, () => {})).rejects.toThrow('not connected');
+  });
+
   it('answers subscribes to one watch in send order', async () => {
     const { c, ws } = await connected();
     const first = c.subscribe('watch_items', 50, () => {});

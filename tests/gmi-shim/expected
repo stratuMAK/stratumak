@@ -8,6 +8,7 @@ PASS tools-put-envelope
 PASS tools-get-absent-none
 PASS errorchannel-connects-late
 PASS errorchannel-reconnects
+PASS errorchannel-needs-ack
 PASS positionlogger-lifecycle
 PASS info-peers
 PASS info-cached

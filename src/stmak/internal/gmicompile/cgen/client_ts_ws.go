@@ -199,7 +199,9 @@ func (g *clientTSWSGen) emitClient() {
 	g.printf("   *  delivered), rejected when it is refused or the socket closes first. */\n")
 	g.printf("  private sendSubscribe(funcName: string, frame: string): Promise<void> {\n")
 	g.printf("    let answered: Promise<void>;\n")
-	g.printf("    if (!this.ws) {\n")
+	// readyState 2/3: CLOSING/CLOSED. send() does not throw there, and the
+	// close that settles waiters has run or is about to: nothing would.
+	g.printf("    if (!this.ws || this.ws.readyState >= 2) {\n")
 	g.printf("      answered = Promise.reject(new Error('not connected'));\n")
 	g.printf("    } else {\n")
 	g.printf("      // Sent first: a socket that is not open throws to the caller, and\n")

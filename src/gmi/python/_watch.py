@@ -34,15 +34,18 @@ class WatchClient:
     ``subscribe`` is the subscription message without the ``action`` key; it is
     re-sent after every (re)connect. ``on_update(func, data)`` runs on the loop
     thread for every update frame; exceptions in it are logged, never fatal.
-    ``on_connect(client)``, if set, is awaited after every successful
-    subscribe — use it to re-issue server-side setup calls (e.g. start_logger).
+    ``on_connect(client)``, if set, is awaited after every connect, before the
+    subscribe is sent — use it to re-issue server-side setup calls (e.g.
+    start_logger, clear_logger): the server handles a connection's frames in
+    order, so they take effect before the subscription's first poll.
 
     A subscribe is successful when the server acknowledges it (a "subscribed"
     frame naming it): from then on every change of the watch reaches the
     client — for an event watch, every event published after it. Until then
-    the client is not connected, whatever the socket says; a subscribe the
-    server refuses (an "error" frame naming it) leaves it not connected, and
-    ``refusal`` says why.
+    the client is not connected, whatever the socket says. A subscribe the
+    server refuses (an "error" frame naming it) leaves it not connected,
+    ``refusal`` says why, and the client reconnects and tries again with
+    backoff (the API may not be registered yet).
     """
 
     _RECONNECT_MAX_DELAY = 5.0
@@ -126,7 +129,7 @@ class WatchClient:
 
     async def _main(self):
         self._task = asyncio.current_task()
-        backoff = 0.25
+        self._backoff = 0.25
         while not self._stopping:
             try:
                 self._ws = await websockets.connect(
@@ -136,8 +139,9 @@ class WatchClient:
                     open_timeout=self._OPEN_TIMEOUT,
                     close_timeout=self._CLOSE_TIMEOUT,
                 )
+                if self.on_connect is not None:
+                    await self.on_connect(self)
                 await self._ws.send(json.dumps(self._subscribe))
-                backoff = 0.25
                 await self._recv_loop()
                 # recv loop only returns on server-closed socket; fall through
                 # to reconnect.
@@ -173,10 +177,10 @@ class WatchClient:
             # here too rather than letting it escape as an unhandled-in-thread
             # traceback.
             try:
-                await asyncio.sleep(backoff)
+                await asyncio.sleep(self._backoff)
             except asyncio.CancelledError:
                 return
-            backoff = min(backoff * 2, self._RECONNECT_MAX_DELAY)
+            self._backoff = min(self._backoff * 2, self._RECONNECT_MAX_DELAY)
 
     async def _recv_loop(self):
         async for raw in self._ws:
@@ -201,6 +205,8 @@ class WatchClient:
                 if self._names_mine(msg):
                     self.refusal = msg.get("message")
                     self._answered.set()
+                    # Not subscribed on this socket: start over (backoff).
+                    raise ConnectionError(f"subscribe refused: {self.refusal}")
             # "result" frames of fire-and-forget calls carry no payload the
             # callers wait for; errors arrive as type "error" above.
 
@@ -210,16 +216,11 @@ class WatchClient:
         return all(msg.get(k) == sub.get(k) for k in ("api", "instance", "func"))
 
     async def _acknowledged(self):
-        """The server has the subscription in place: run on_connect, then count
-        as connected."""
-        if self.on_connect is not None:
-            try:
-                await self.on_connect(self)
-            except Exception as e:
-                print(f"gmi.{self._name}: on_connect failed: {e}", file=sys.stderr)
+        """The server has the subscription in place: count as connected."""
         if self._announced_down:
             print(f"gmi.{self._name}: reconnected", file=sys.stderr)
         self._announced_down = False
+        self._backoff = 0.25
         self.refusal = None
         self._connected.set()
         self._answered.set()

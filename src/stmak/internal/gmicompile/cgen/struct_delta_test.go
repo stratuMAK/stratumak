@@ -192,6 +192,30 @@ class FakeWS:
         err = RuntimeError(self.refuse) if self.refuse else None
         asyncio.get_event_loop().call_soon(self.client._answer_subscribe, names, err)
 
+class SilentWS:
+    """Takes subscribes and answers none of them (the test answers)."""
+    async def send(self, raw):
+        pass
+
+# Two subscribes to one watch are answered in send order, neither orphaned.
+async def _two_pending():
+    c = mod.LivestatWatchClient("ws://test")
+    c._ws = SilentWS()
+    first = asyncio.ensure_future(c.subscribe("get_stat", 50, print))
+    second = asyncio.ensure_future(c.subscribe("get_stat", 50, print))
+    await asyncio.sleep(0)
+    names = {"api": c.api, "instance": c.instance, "func": "get_stat"}
+    c._answer_subscribe(names, RuntimeError("refused"))
+    c._answer_subscribe(names, None)
+    try:
+        await first
+        raise AssertionError("the first subscribe was not refused")
+    except RuntimeError:
+        pass
+    await second
+    assert not c._subscribing, c._subscribing
+asyncio.run(_two_pending())
+
 # A refused subscribe raises instead of returning as if subscribed.
 refused = mod.LivestatWatchClient("ws://test")
 refused._ws = FakeWS(refused, refuse="unknown watch function: get_stat")

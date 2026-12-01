@@ -446,6 +446,13 @@ Subscribe:
 {"action":"subscribe","api":"pyvcp","instance":"<name>","func":"watch_state","rate_ms":100}
 ```
 
+Acknowledgement, once the subscription is in place and before its first update
+(a refused subscribe gets `{"type":"error","message":...}` with the same
+`api`/`instance`/`func`):
+```json
+{"type":"subscribed","api":"pyvcp","instance":"<name>","func":"watch_state"}
+```
+
 Update message:
 ```json
 {"type":"update","func":"watch_state","data":{"widget.id":{"value":3.14,"state":false,"index":-1,"disabled":false}}}
