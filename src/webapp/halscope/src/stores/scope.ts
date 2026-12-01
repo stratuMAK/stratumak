@@ -277,21 +277,26 @@ async function connect() {
 
   // Connect WS for live updates — failures here don't block the UI
   try {
-    wsClient = new HalscopeWatchClient(getWsUrl());
-    await wsClient.connect();
-    wsClient.onClose = onWsClose;
+    const c = new HalscopeWatchClient(getWsUrl());
+    wsClient = c;
+    await c.connect();
+    c.onClose = onWsClose;
+
+    // Live once the server has both subscriptions in place (state updates
+    // and sample data): from the acknowledgements on, every change arrives.
+    await Promise.all([
+      c.subscribeWatchState(onStatusUpdate, 100),
+      c.subscribeWatchSamples(handleSampleFrame, 100),
+    ]);
     state.connected = true;
     state.error = '';
     reconnectDelay = 1000;
-
-    // Subscribe to state updates
-    wsClient.subscribeWatchState(onStatusUpdate, 100);
-
-    // Subscribe to sample data
-    wsClient.subscribeWatchSamples(handleSampleFrame, 100);
   } catch (_e) {
     state.error = `WebSocket failed, retrying…`;
     state.connected = false;
+    // A refused subscribe leaves the socket open: close it, and retry the
+    // whole connection with backoff (the module may not be loaded yet).
+    wsClient?.close();
     scheduleReconnect();
   }
 }

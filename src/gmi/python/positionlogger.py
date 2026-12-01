@@ -266,7 +266,9 @@ class PositionLogger:
         self._client.start(wait=5.0)
 
     async def _on_connect(self, client):
-        """Re-issue server-side setup after every (re)connect: a restarted
+        """Re-issue server-side setup after every (re)connect, before the
+        subscribe goes out (so a clear empties the buffer before the
+        subscription's first poll drains it): a restarted
         server has no sampler running (start_logger while already running is a
         no-op). The server buffer is cleared on the FIRST connect only — after
         a mid-session reconnect the accumulated backlog is wanted (gap-free

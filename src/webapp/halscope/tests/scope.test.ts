@@ -12,19 +12,26 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { scopeStore, handleSampleFrame } from '../src/stores/scope';
 
-// --- Fake WebSocket: connects "successfully" and swallows everything ---
+// --- Fake WebSocket: connects "successfully", acknowledges every subscribe
+// as the server does, and swallows everything else ---
 
 class FakeWebSocket {
   binaryType = '';
+  readyState = 0; // CONNECTING
   onopen: (() => void) | null = null;
   onerror: (() => void) | null = null;
   onmessage: ((ev: unknown) => void) | null = null;
   onclose: (() => void) | null = null;
   constructor(public url: string) {
-    setTimeout(() => this.onopen?.(), 0);
+    setTimeout(() => { this.readyState = 1; this.onopen?.(); }, 0);
   }
-  send(_data: string) {}
-  close() {}
+  send(data: string) {
+    const m = JSON.parse(data);
+    if (m.action !== 'subscribe') return;
+    const ack = { type: 'subscribed', api: m.api, instance: m.instance, func: m.func };
+    queueMicrotask(() => this.onmessage?.({ data: JSON.stringify(ack) }));
+  }
+  close() { this.readyState = 3; }
 }
 
 // --- fetch stub: routes halscope REST endpoints, records every call ---

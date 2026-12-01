@@ -125,46 +125,68 @@ export const statusStore = {
   async connectWatch() {
     const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${wsProto}//${window.location.host}/api/v1/watch`;
-    watchClient = new EmcstatWatchClient(wsUrl, 'emcstat', instance);
+    const c = new EmcstatWatchClient(wsUrl, 'emcstat', instance);
+    watchClient = c;
     try {
-      await watchClient.connect();
-      watchClient.onClose = () => {
-        state.watchOk = false;
-        state.watchStale = true;
-        scheduleWatchReconnect();
-      };
-      watchReconnectActive = false;
-      watchReconnectDelay = WATCH_RECONNECT_MIN_MS;
-      state.watchOk = true;
-      state.watchReconnecting = false;
-      state.error = '';
-      this.subscribe();
-      // watchStale stays set until the first frame of this connection arrives
-      // (see subscribe): a reconnected-but-silent socket must not relabel the
-      // pre-disconnect values as live.
+      await c.connect();
     } catch (e) {
       watchReconnectActive = false;
       state.watchOk = false;
       state.error = e instanceof Error ? e.message : String(e);
       scheduleWatchReconnect();
+      return;
     }
+    // From here a close (also the one a refused subscribe makes) schedules
+    // the reconnect.
+    c.onClose = () => {
+      state.watchOk = false;
+      state.watchStale = true;
+      scheduleWatchReconnect();
+    };
+    watchReconnectActive = false;
+    state.watchOk = true;
+    try {
+      await this.subscribe();
+    } catch {
+      return; // the socket is closed: onClose scheduled the reconnect, backoff kept
+    }
+    // Reconnected once the server has the subscription in place.
+    watchReconnectDelay = WATCH_RECONNECT_MIN_MS;
+    state.watchReconnecting = false;
+    state.error = '';
+    // watchStale stays set until the first frame of this connection arrives
+    // (see subscribe): a reconnected-but-silent socket must not relabel the
+    // pre-disconnect values as live.
   },
 
-  subscribe() {
-    watchClient?.subscribeGetStat((stat) => {
-      // A frame is the proof of liveness — only here does stale clear, so a
-      // reconnect that never delivers keeps the stale banner up.
-      state.watchStale = false;
-      if (state.frozen) return;
-      applySnapshot(stat, Date.now());
-    }, state.rateMs);
+  /** Subscribe on the current socket; resolves at the server's
+   *  acknowledgement. A refused subscribe (emcstat not registered yet) closes
+   *  the socket, so the reconnect with backoff tries again, and rejects. */
+  async subscribe() {
+    const c = watchClient;
+    if (!c) return;
+    try {
+      await c.subscribeGetStat((stat) => {
+        // A frame is the proof of liveness — only here does stale clear, so a
+        // reconnect that never delivers keeps the stale banner up.
+        state.watchStale = false;
+        if (state.frozen) return;
+        applySnapshot(stat, Date.now());
+      }, state.rateMs);
+    } catch (e) {
+      if (watchClient === c) {
+        state.error = e instanceof Error ? e.message : String(e);
+        c.close();
+      }
+      throw e;
+    }
   },
 
   setRate(rateMs: number) {
     state.rateMs = rateMs;
     if (state.watchOk) {
       watchClient?.unsubscribeGetStat();
-      this.subscribe();
+      void this.subscribe().catch(() => {}); // a refusal reconnects (see subscribe)
     }
   },
 
