@@ -233,6 +233,10 @@ static int pnp_rt_changed(pnp_rt_t *r, const pnp_rt_in_t *in, const pnp_rt_out_t
     g->joints_homing = in->mot.joints_homing;
     g->feed_err_seq = in->feed_err_seq;
     g->feed_through = in->fed == go->feed_end;
+    g->closes = 0;
+    for (int i = 0; i < r->n_pickers; i++)
+        if (in->close[i].level)
+            g->closes |= (uint8_t)(1u << i);
 
     const uint8_t *a = (const uint8_t *)&r->sig;
     uint8_t       *b = (uint8_t *)&r->sig_prev;
@@ -365,6 +369,16 @@ void pnp_rt_cycle(void *arg, long period)
             if (go->watch_release & (1u << i))
                 o->proc[i].release = 0;
     }
+    // A close level differing from the last one written starts its settle
+    // here; the first run stamps every picker (the pin had no level of ours).
+    for (int i = 0; i < r->n_pickers; i++) {
+        uint8_t lvl = o->picker[i].close ? 1 : 0;
+        if (!r->close_primed || lvl != r->close[i].level) {
+            r->close[i].level = lvl;
+            r->close[i].since_ns = r->servo_ns;
+        }
+    }
+    r->close_primed = 1;
     stmak_pinmap_out(r->out, o);
 
     // 7. The dead-zone check, as it has always run.
@@ -384,6 +398,8 @@ void pnp_rt_cycle(void *arg, long period)
     in->scene_granted = (uint8_t)r->scene_granted;
     in->watch_fired   = r->watch_fired;
     in->servo_ns      = r->servo_ns;
+    for (int i = 0; i < r->n_pickers; i++)
+        in->close[i] = r->close[i];
 
     // The change counter: what the loop acts on changed, or its wake time came
     // (once per wake_at).

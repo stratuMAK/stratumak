@@ -1132,18 +1132,12 @@ func (c *control) waitDrained() error {
 	return nil
 }
 
-// dwell holds for a settle time, ticking the control loop so the wait is
-// abortable and the output pins keep being published.
-//
-// A settle time of 0 still waits for the feedback of the command. Every dwell
-// in an action sequence is followed by a check of the picker or fixture
-// feedback, and that feedback comes out of the input frame: the command goes
-// out with the dwell's first commit and reaches the pins a cycle later, in a
-// run that has sampled its inputs before -- so the first frame that can show
-// the answer is the one after it. That is settleTime's margin; without it a
-// machine with the settle times left at 0 would fail every pick with
-// PICKER_CLOSE_FAILED, and a settle time above 0 would be short by the time
-// the command takes to the pins.
+// dwell holds for a settle time from the frame in hand, ticking the control
+// loop so the wait is abortable and the output pins keep being published. It
+// is the settle after something the frame showed: the head in position, the
+// fixture's released, the picker's opened. A settle after a command the loop
+// writes counts from the command's arrival on the pin instead (awaitGrip).
+// A settle time of 0 still ends on a later frame (settleTime).
 func (c *control) dwell(seconds float64) error {
 	if err := c.flushLift(); err != nil {
 		return err
@@ -1163,11 +1157,60 @@ func (c *control) dwell(seconds float64) error {
 	}
 }
 
-// settleTimeout turns a settle-time param into a wait timeout. A configured zero
-// means "no dwell", and waitUntil reads a non-positive timeout as "no timeout at
-// all" — so a machine with the settle times left at 0 gets minSettle (the
-// first frame past the deadline decides, see control.now) to show the
-// feedback rather than an unbounded wait.
+// awaitGrip waits for picker pk's answer to the close output just commanded:
+// settle after the output reached its pin (gripDue), in a frame sampled after
+// that, and not before settle from the call. With done nil it is the dwell
+// before reading the feedback; with done
+// it ends as soon as done reports true and fails with id once settle has
+// passed without it.
+//
+// Counting from the pin and not from the frame the command was written after
+// is what makes a settle time the gripper's time: the command reaches the pin
+// in the first cycle function run after its commit, at best a cycle past that
+// frame and on a loaded host several, and with a settle time of 0 the frame
+// that can show the answer is the one after that run, which sampled its
+// inputs before it wrote. Without it a machine with the settle times left at 0
+// failed every pick with PICKER_CLOSE_FAILED, and a settle time above 0 was
+// short by however long the command took to the pin.
+func (c *control) awaitGrip(pk int, settle time.Duration, done func() bool, id errorID, what string) error {
+	if done == nil {
+		if err := c.flushLift(); err != nil {
+			return err
+		}
+	}
+	// Not before settle from the call either: a level that has stood on the
+	// pin a long time says nothing about where the jaws are now -- the air
+	// coming back after an estop, a bistable valve (openForPick) -- so the
+	// gripper gets the settle time from here to answer.
+	notBefore := c.now + settle
+	for {
+		due, applied := c.gripDue(pk, settle)
+		due = max(due, notBefore)
+		if applied {
+			if done != nil && done() {
+				return nil
+			}
+			if c.now >= due {
+				if done == nil {
+					return nil
+				}
+				return faultf(id, "timed out after %v waiting for %s", settle, what)
+			}
+			c.wakeBy(due)
+		}
+		if !c.tick() {
+			return errStopping
+		}
+		if err := c.abortCheck(); err != nil {
+			return err
+		}
+	}
+}
+
+// settleTimeout turns a settle-time param into the bound of a wait for
+// feedback (awaitGrip with done). A configured zero means "no dwell", and a
+// wait that has to see an answer gets minSettle for it rather than a single
+// frame.
 func settleTimeout(seconds float64) time.Duration {
 	if d := time.Duration(seconds * float64(time.Second)); d > 0 {
 		return d
