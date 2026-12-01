@@ -613,9 +613,32 @@ func (c *control) run() {
 
 	c.m.logger.Debug("pnptask control loop running", "idle_wake", c.m.timing.idleWake)
 	for c.tick() {
-		c.step()
+		c.stepThrough()
 	}
 	c.park()
+}
+
+// stepThrough runs step until one runs without ticking. An action -- a homing,
+// a job -- ticks this loop itself, and what its ticks sample is latched for a
+// step to take: a tray or station reset, a press. That step is owed on the
+// frame the action ended with, not on the next ring: the ring that brought
+// the latch was taken inside the action, and nothing may ring again for an
+// idle wake (a tray declared full during a home's last wait was applied 0.1 s
+// late, on the idle wake). step on a frame it has already acted on does
+// nothing new, as on any idle wake.
+func (c *control) stepThrough() {
+	for {
+		w := c.m.wakes.Load()
+		c.step()
+		if c.m.wakes.Load() == w {
+			return
+		}
+		select {
+		case <-c.stop:
+			return
+		default:
+		}
+	}
 }
 
 // wakeBy asks for the next wait to end by servo time t at the latest (0: no
