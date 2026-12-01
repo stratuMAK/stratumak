@@ -7,11 +7,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stratuMAK/stratumak/src/stmak/generated/gmi/persist"
 	"github.com/stratuMAK/stratumak/src/stmak/internal/apiserver"
@@ -239,7 +239,7 @@ func TestSetEntriesIsAtomic(t *testing.T) {
 
 	if _, err := m.SetEntries(h, []persist.Entry{
 		{Key: "a", Value: "1"},
-		{Key: "b", Value: "2", Updated: 42},
+		{Key: "b", Value: "2", Updated: math.MaxInt64},
 	}); err != nil {
 		t.Fatalf("SetEntries: %v", err)
 	}
@@ -250,16 +250,16 @@ func TestSetEntriesIsAtomic(t *testing.T) {
 	if len(entries) != 2 {
 		t.Fatalf("got %d entries, want 2", len(entries))
 	}
-	// Ordered by key, and an explicit Updated is preserved while a zero one is
-	// stamped with now.
+	// Ordered by key, and both stamped by the server: a caller's Updated is
+	// ignored (a stamp is a compare-and-set token only the server hands out).
 	if entries[0].Key != "a" || entries[1].Key != "b" {
 		t.Errorf("entries not ordered by key: %v", entries)
 	}
 	if entries[0].Updated == 0 {
 		t.Error("a zero Updated was not stamped")
 	}
-	if entries[1].Updated != 42 {
-		t.Errorf("explicit Updated = %d, want 42", entries[1].Updated)
+	if entries[1].Updated != entries[0].Updated {
+		t.Errorf("explicit Updated kept: %d, want the server's stamp %d", entries[1].Updated, entries[0].Updated)
 	}
 }
 
@@ -440,19 +440,22 @@ func TestStampsStrictlyIncrease(t *testing.T) {
 		last = stampOf()
 	}
 
-	future := time.Now().Add(time.Hour).UnixNano()
-	if _, err := m.SetEntries(h, []persist.Entry{{Key: "other", Value: "x", Updated: future}}); err != nil {
+	// The newest stamp's row deleted: the high-water mark stays (a stale
+	// compare-and-set on a recreated key must not meet its old stamp).
+	if _, err := m.SetEntry(h, "newest", "x"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.SetEntry(h, "k", "after"); err != nil {
+	newest, err := m.GetEntry(h, "newest")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if s := stampOf(); s <= future {
-		t.Errorf("a write after a stamp above the clock stamped %d, not above %d", s, future)
+	if _, err := m.DeleteEntry(h, "newest"); err != nil {
+		t.Fatal(err)
 	}
 
-	// Opened again by a fresh module (a restart): the last stamp comes from
-	// the database, so a write still stamps above the stored one.
+	// Opened again by a fresh module (a restart): the high-water mark comes
+	// from the database, so a write still stamps above every stamp handed out.
+	// The clock cannot be set back here; the stored mark is compared directly.
 	m2, err := newPersistSQLite(nil, slog.New(slog.NewTextHandler(io.Discard, nil)), t.Name()+"-again",
 		[]string{"dbpath=" + m.dbDir})
 	if err != nil {
@@ -464,14 +467,32 @@ func TestStampsStrictlyIncrease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if hw := again.handles[res2.Handle].lastStamp; hw != newest.Updated {
+		t.Errorf("reopened with high-water mark %d, want the deleted newest stamp %d", hw, newest.Updated)
+	}
 	if _, err := again.SetEntry(res2.Handle, "k", "restarted"); err != nil {
 		t.Fatal(err)
 	}
-	e, err := again.GetEntry(res2.Handle, "k")
+	if s := func() int64 {
+		e, err := again.GetEntry(res2.Handle, "k")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e.Updated
+	}(); s <= newest.Updated {
+		t.Errorf("after a restart a write stamped %d, not above the deleted newest %d", s, newest.Updated)
+	}
+
+	// DeleteAll and reopen in the same process: still above.
+	hw := again.handles[res2.Handle].lastStamp
+	if _, err := again.DeleteAll(res2.Handle); err != nil {
+		t.Fatal(err)
+	}
+	res3, err := again.Open("ns")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if e.Updated <= future {
-		t.Errorf("after a restart a write stamped %d, not above the stored %d", e.Updated, future)
+	if got := again.handles[res3.Handle].lastStamp; got != hw {
+		t.Errorf("reopened after DeleteAll with high-water mark %d, want %d", got, hw)
 	}
 }

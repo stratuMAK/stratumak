@@ -32,6 +32,7 @@ static void set_mcode_ctx(void *handle, uintptr_t ctx) {
 */
 import "C"
 import (
+	"log/slog"
 	"runtime/cgo"
 )
 
@@ -42,14 +43,18 @@ import (
 //
 //export goMcodeCallback
 func goMcodeCallback(ctx C.uintptr_t, num C.int, arg1, arg2 C.double) {
+	mcode := int32(num) + 100
 	if ctx == 0 {
+		// Cannot happen: the slots and the ctx are registered together. Said
+		// out loud anyway: the interpreter carries on as if it had run.
+		slog.Error("task: M-code reached an interpreter without its task; not run", "mcode", mcode)
 		return
 	}
 	canon, ok := cgo.Handle(ctx).Value().(*Canon)
 	if !ok || canon == nil {
+		slog.Error("task: M-code context holds no canon; not run", "mcode", mcode)
 		return
 	}
-	mcode := int32(num) + 100
 	p := float64(arg1)
 	q := float64(arg2)
 

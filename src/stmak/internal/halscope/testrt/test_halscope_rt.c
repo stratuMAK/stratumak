@@ -290,7 +290,7 @@ TEST continuous_rearms_after_done(void)
     tick(s);         /* → POST_TRIG (samples=3) */
     tick_n(s, 2);    /* 2 more → samples=5 → DONE */
     ASSERT_EQ(HALSCOPE_ST_DONE, s->state);
-    ASSERT_EQ(1, (int)atomic_load(&s->done_gen));
+    ASSERT_EQ(1, (int)HALSCOPE_DONE_GEN(atomic_load(&s->done)));
 
     /* Next tick: DONE + continuous → INIT */
     tick(s);
@@ -306,7 +306,7 @@ TEST continuous_rearms_after_done(void)
     tick(s);
     tick_n(s, 2);
     ASSERT_EQ(HALSCOPE_ST_DONE, s->state);
-    ASSERT_EQ(2, (int)atomic_load(&s->done_gen));
+    ASSERT_EQ(2, (int)HALSCOPE_DONE_GEN(atomic_load(&s->done)));
 
     halscope_free(s);
     PASS();
@@ -337,7 +337,7 @@ TEST continuous_off_stays_done(void)
     /* Should stay in DONE */
     tick_n(s, 10);
     ASSERT_EQ(HALSCOPE_ST_DONE, s->state);
-    ASSERT_EQ(1, (int)atomic_load(&s->done_gen));
+    ASSERT_EQ(1, (int)HALSCOPE_DONE_GEN(atomic_load(&s->done)));
 
     halscope_free(s);
     PASS();
@@ -888,7 +888,7 @@ TEST generation_increments(void)
     s->rec_len = 5;
     s->pre_trig = 2;
 
-    ASSERT_EQ(0, (int)atomic_load(&s->done_gen));
+    ASSERT_EQ(0, (int)HALSCOPE_DONE_GEN(atomic_load(&s->done)));
 
     /* First capture */
     s->state = HALSCOPE_ST_INIT;
@@ -898,7 +898,7 @@ TEST generation_increments(void)
     tick(s);         /* → POST_TRIG (samples=3) */
     tick_n(s, 2);    /* 2 more → samples=5 → DONE */
     ASSERT_EQ(HALSCOPE_ST_DONE, s->state);
-    ASSERT_EQ(1, (int)atomic_load(&s->done_gen));
+    ASSERT_EQ(1, (int)HALSCOPE_DONE_GEN(atomic_load(&s->done)));
 
     /* Second capture */
     s->state = HALSCOPE_ST_INIT;
@@ -908,7 +908,7 @@ TEST generation_increments(void)
     tick(s);
     tick_n(s, 2);
     ASSERT_EQ(HALSCOPE_ST_DONE, s->state);
-    ASSERT_EQ(2, (int)atomic_load(&s->done_gen));
+    ASSERT_EQ(2, (int)HALSCOPE_DONE_GEN(atomic_load(&s->done)));
 
     halscope_free(s);
     PASS();

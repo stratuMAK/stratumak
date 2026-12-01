@@ -188,7 +188,7 @@ Status audited 2026-07-15 against the working tree (see §0 for summary). `[x]` 
 - [x] Pointer direction respects cgo rules (C owns the shared memory)
   — All shared state is C-allocated; Go reaches into it via `unsafe.Pointer` (e.g. `halscope/module.go:291+`). No C code retains Go pointers.
 - [x] Matching acquire/release semantics on both sides (Go `sync/atomic` ↔ C11 atomics)
-  — **halscope:** both sides use C11 explicit atomics (Go through inline helpers `halscope_atomic_*`, `halscope_rt.h:159-179`; acquire loads / release stores on `state`, `done_buf`, `done_gen`, `readers`).
+  — **halscope:** both sides use C11 explicit atomics (Go through inline helpers `halscope_atomic_*`, `halscope_rt.h:159-179`; acquire loads / release stores on `state`; the published capture is one word `done` = gen << 2 | buf, stored and loaded seq_cst together with the `readers` borrow count, a store→load handshake on both sides; `done_gen` is RT-private).
   — **hal_stream (sampler/streamer/filestream fifo):** `in`/`out` are release-stored and acquire-loaded everywhere; the emptiness/fullness predicates `hal_stream_readable()/writable()/depth()` were converted from plain `volatile` loads to acquire loads on `rt-validate` (previously a stale-data window on weakly-ordered targets like ARM; x86 was unaffected).
 - [x] 64-bit indices safe against torn reads on target arch
   — N/A by design: all fifo indices are 32-bit (`volatile unsigned int in/out`, `hal_priv.h:454-455`; `atomic_int`/`atomic_uint` in halscope).

@@ -89,7 +89,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"unsafe"
 
 	halscopeapi "github.com/stratuMAK/stratumak/src/stmak/generated/gmi/halscope"
@@ -755,8 +754,10 @@ func (m *halscope) getStatus() halscopeapi.ScopeStatus {
 		TrigLevel:        m.triggerLevel(),
 		TrigEdge:         halscopeapi.TrigEdge(s.trig.edge),
 		TrigAutoTrig:     s.trig.auto_trig != 0,
-		Generation:       uint32(atomic.LoadUint32((*uint32)(unsafe.Pointer(&s.done_gen)))),
-		Continuous:       C.halscope_atomic_load_int((*C.int)(unsafe.Pointer(&s.continuous)), C.memory_order_acquire) != 0,
+		// From the published word: done_gen is RT-private, and RT bumps it
+		// before it publishes.
+		Generation: uint32(C.halscope_atomic_load_uint((*C.uint)(unsafe.Pointer(&s.done)), C.memory_order_seq_cst)) >> 2,
+		Continuous: C.halscope_atomic_load_int((*C.int)(unsafe.Pointer(&s.continuous)), C.memory_order_acquire) != 0,
 		ChannelOptions: []halscopeapi.ChannelOption{
 			{MaxChannels: 1, RecLen: numSamples / 1},
 			{MaxChannels: 2, RecLen: numSamples / 2},

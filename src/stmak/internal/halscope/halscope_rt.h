@@ -146,8 +146,11 @@ typedef struct {
      * reads `done`, then readers).  That is a store->load handshake on both
      * sides, so all of these accesses are sequentially consistent. */
     atomic_uint      done;
-    unsigned         done_gen;      /* generation of the last capture [RT] */
+    unsigned         done_gen;      /* generation of the last capture [RT
+                                     * only; readers use HALSCOPE_DONE_GEN] */
 } halscope_t;
+
+_Static_assert(HALSCOPE_NUM_BUFFERS <= 4, "the done word packs the buffer index into 2 bits");
 
 #define HALSCOPE_DONE_BUF(d) ((d) ? (int)((d) & 3u) : -1)
 #define HALSCOPE_DONE_GEN(d) ((d) >> 2)

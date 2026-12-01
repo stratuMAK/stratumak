@@ -8,9 +8,13 @@
 type Entry {
     key: string
     value: string
-    updated: i64          # opaque modification stamp (unix nanoseconds);
-                          # equality-compare only — optimistic-concurrency
-                          # checks depend on two writes never sharing a stamp
+    updated: i64          # opaque modification stamp, set by the server on
+                          # every write (a value given to set_entries is
+                          # ignored); strictly increasing per namespace, also
+                          # across a restart. Near wall-clock nanoseconds but
+                          # not a time. Equality-compare only — optimistic-
+                          # concurrency checks depend on two writes never
+                          # sharing a stamp
 }
 
 type OpenResult {

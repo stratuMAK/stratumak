@@ -37,16 +37,20 @@ func init() {
 type nsHandle struct {
 	namespace string
 	db        *sql.DB
-	// lastStamp is the highest `updated` stamp in the namespace (loaded at
-	// Open). Consumers use the stamp for optimistic concurrency (tooltable's
+	// lastStamp is the highest `updated` stamp the namespace ever handed out
+	// (loaded at Open from the stamp_hw row, which every write raises in its
+	// own transaction, so deleting the newest row does not lower it).
+	// Consumers use the stamp for optimistic concurrency (tooltable's
 	// compare-and-set), so every write gets one above it: two writes in one
 	// clock tick, or across a clock step backwards, must not share a stamp.
-	// Guarded by the module's write lock.
+	// Only the server stamps: a caller's Updated is ignored. Guarded by the
+	// module's write lock.
 	lastStamp int64
 }
 
 // stamp is the `updated` value of a write: wall-clock nanoseconds, but always
-// above every stamp the namespace holds. The caller holds the write lock.
+// above every stamp the namespace handed out. The caller holds the write lock
+// and records it with raiseHW in the write's transaction.
 func (h *nsHandle) stamp() int64 {
 	now := time.Now().UnixNano()
 	if now <= h.lastStamp {
@@ -56,11 +60,21 @@ func (h *nsHandle) stamp() int64 {
 	return now
 }
 
+// raiseHW records stamp as the namespace's high-water mark, in tx.
+func raiseHW(tx *sql.Tx, stamp int64) error {
+	_, err := tx.Exec(`INSERT INTO stamp_hw (id, hw) VALUES (0, ?)
+		ON CONFLICT(id) DO UPDATE SET hw = max(hw, excluded.hw)`, stamp)
+	return err
+}
+
 type module struct {
 	logger  *slog.Logger
 	dbDir   string
 	mu      sync.RWMutex
 	handles []nsHandle // indexed by handle value
+	// deletedHW keeps, per namespace, the last stamp handed out before a
+	// DeleteAll removed its database. Guarded by mu.
+	deletedHW map[string]int64
 }
 
 func newPersistSQLite(ini *inifile.IniFile, logger *slog.Logger, name string, args []string) (stmak.Module, error) {
@@ -87,7 +101,7 @@ func newPersistSQLite(ini *inifile.IniFile, logger *slog.Logger, name string, ar
 		return nil, fmt.Errorf("persist_sqlite: create db dir %s: %w", dbDir, err)
 	}
 
-	m := &module{logger: logger, dbDir: dbDir}
+	m := &module{logger: logger, dbDir: dbDir, deletedHW: map[string]int64{}}
 
 	// Register API.
 	reg := apiserver.DefaultRegistry()
@@ -217,11 +231,23 @@ func (m *module) Open(namespace string) (persist.OpenResult, error) {
 		_ = db.Close()
 		return persist.OpenResult{}, fmt.Errorf("create table in %s: %w", dbPath, err)
 	}
-	var lastStamp int64
-	if err := db.QueryRow(`SELECT COALESCE(MAX(updated), 0) FROM entries`).Scan(&lastStamp); err != nil {
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS stamp_hw (
+		id INTEGER PRIMARY KEY CHECK (id = 0),
+		hw INTEGER NOT NULL
+	)`); err != nil {
+		_ = db.Close()
+		return persist.OpenResult{}, fmt.Errorf("create table in %s: %w", dbPath, err)
+	}
+	// The rows' own maximum too: a database written before stamp_hw existed.
+	// And what this process handed out before a DeleteAll removed the file.
+	lastStamp := m.deletedHW[namespace]
+	var stored int64
+	if err := db.QueryRow(`SELECT max(COALESCE((SELECT MAX(updated) FROM entries), 0),
+		COALESCE((SELECT hw FROM stamp_hw WHERE id = 0), 0))`).Scan(&stored); err != nil {
 		_ = db.Close()
 		return persist.OpenResult{}, fmt.Errorf("read the last stamp of %s: %w", dbPath, err)
 	}
+	lastStamp = max(lastStamp, stored)
 
 	// Reuse a slot vacated by DeleteAll before growing the slice; otherwise a
 	// delete_all/open cycle (both REST-reachable) grows m.handles without
@@ -339,13 +365,23 @@ func (m *module) SetEntry(handle int32, key, value string) (persist.SetResult, e
 	if err != nil {
 		return persist.SetResult{Ok: false}, err
 	}
+	tx, err := h.db.Begin()
+	if err != nil {
+		return persist.SetResult{Ok: false}, err
+	}
+	defer func() { _ = tx.Rollback() }() // no-op after a successful Commit
 	now := h.stamp()
-	_, err = h.db.Exec(
+	if _, err := tx.Exec(
 		`INSERT INTO entries (key, value, updated) VALUES (?, ?, ?)
 		 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated = excluded.updated`,
 		key, value, now,
-	)
-	if err != nil {
+	); err != nil {
+		return persist.SetResult{Ok: false}, err
+	}
+	if err := raiseHW(tx, now); err != nil {
+		return persist.SetResult{Ok: false}, err
+	}
+	if err := tx.Commit(); err != nil {
 		return persist.SetResult{Ok: false}, err
 	}
 	return persist.SetResult{Ok: true}, nil
@@ -379,7 +415,6 @@ func (m *module) SetEntries(handle int32, entries []persist.Entry) (persist.SetR
 	}
 	defer func() { _ = tx.Rollback() }() // no-op after a successful Commit
 	now := h.stamp()
-	maxStamp := now
 	stmt, err := tx.Prepare(
 		`INSERT INTO entries (key, value, updated) VALUES (?, ?, ?)
 		 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated = excluded.updated`)
@@ -387,22 +422,20 @@ func (m *module) SetEntries(handle int32, entries []persist.Entry) (persist.SetR
 		return persist.SetResult{Ok: false}, err
 	}
 	defer func() { _ = stmt.Close() }()
+	// Every entry gets the server's stamp; a caller's Updated is ignored. A
+	// stamp is a compare-and-set token: one a caller chose could equal a
+	// token another client holds for a different value.
 	for _, e := range entries {
-		ts := e.Updated
-		if ts == 0 {
-			ts = now
-		}
-		maxStamp = max(maxStamp, ts)
-		if _, err := stmt.Exec(e.Key, e.Value, ts); err != nil {
+		if _, err := stmt.Exec(e.Key, e.Value, now); err != nil {
 			return persist.SetResult{Ok: false}, err
 		}
+	}
+	if err := raiseHW(tx, now); err != nil {
+		return persist.SetResult{Ok: false}, err
 	}
 	if err := tx.Commit(); err != nil {
 		return persist.SetResult{Ok: false}, err
 	}
-	// A caller-given stamp (a restore) can be above the clock: the next
-	// write still has to stamp above it.
-	h.lastStamp = max(h.lastStamp, maxStamp)
 	return persist.SetResult{Ok: true}, nil
 }
 
@@ -418,6 +451,10 @@ func (m *module) DeleteAll(handle int32) (persist.DeleteResult, error) {
 		return persist.DeleteResult{Ok: false}, fmt.Errorf("close %s before delete: %w", h.namespace, err)
 	}
 	h.db = nil
+	// The high-water mark goes with the file; a reopen in this process still
+	// stamps above it. (After a restart it is gone with the rows: only a
+	// clock set back below it could then repeat a stamp of a deleted row.)
+	m.deletedHW[h.namespace] = max(m.deletedHW[h.namespace], h.lastStamp)
 	dbPath := filepath.Join(m.dbDir, h.namespace+".db")
 	// The -wal/-shm sidecars may legitimately not exist; ignore their removal errors.
 	_ = os.Remove(dbPath + "-wal")
