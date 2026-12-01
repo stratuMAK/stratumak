@@ -167,10 +167,12 @@ def Command():
     return _Command(instance=instance())
 
 
-def ErrorChannel():
-    """Create a gmi.ErrorChannel instance (drop-in for linuxcnc.error_channel())."""
+def ErrorChannel(wait: float = 30.0):
+    """Create a gmi.ErrorChannel instance (drop-in for linuxcnc.error_channel()).
+    It returns once the server has acknowledged the subscription, waiting up to
+    ``wait`` seconds, and raises ConnectionError otherwise (see gmi.error)."""
     from gmi.error import ErrorChannel as _ErrorChannel
-    return _ErrorChannel(instance=instance())
+    return _ErrorChannel(instance=instance(), wait=wait)
 
 
 def MessageList(on_update=None):

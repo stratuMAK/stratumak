@@ -4,6 +4,9 @@ import type { StatFull } from '../src/generated/emcstat_client';
 
 export class FakeWebSocket {
   static instances: FakeWebSocket[] = [];
+  /** How the next sockets answer a subscribe, as the server does: an
+   *  acknowledgement, or (set to a message) a refusal naming it. */
+  static refuse: string | null = null;
 
   url: string;
   readyState = 0; // CONNECTING
@@ -24,6 +27,15 @@ export class FakeWebSocket {
       throw new Error('InvalidStateError: WebSocket is not open');
     }
     this.sent.push(data);
+    const m = JSON.parse(data);
+    if (m.action === 'subscribe') {
+      const names = { api: m.api, instance: m.instance, func: m.func };
+      const answer = FakeWebSocket.refuse === null
+        ? { type: 'subscribed', ...names }
+        : { type: 'error', message: FakeWebSocket.refuse, ...names };
+      // Answered on a later turn, as a frame read off the socket is.
+      queueMicrotask(() => this.onmessage?.({ data: JSON.stringify(answer) }));
+    }
   }
 
   close() {
@@ -71,6 +83,7 @@ export class FakeWebSocket {
 
 export function installStubs() {
   FakeWebSocket.instances.length = 0;
+  FakeWebSocket.refuse = null;
   vi.stubGlobal('fetch', async () => ({
     ok: true,
     status: 200,

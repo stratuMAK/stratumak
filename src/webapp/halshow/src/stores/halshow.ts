@@ -607,7 +607,13 @@ export const halshowStore = {
             linked: meta.linked,
           };
         });
-    }, state.watchRate, wireNames);
+    }, state.watchRate, wireNames).catch((e: unknown) => {
+      // A closed socket is handled by onClose (watchOk already false). A
+      // refusal on an open one is about this subscription's arguments, not
+      // the connection: retrying it unchanged would be refused again, so say
+      // why instead.
+      if (state.watchOk) state.error = `watch refused: ${e instanceof Error ? e.message : String(e)}`;
+    });
   },
 
   // --- Mutations ---

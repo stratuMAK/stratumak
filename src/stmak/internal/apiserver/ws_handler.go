@@ -277,10 +277,27 @@ type wsResult struct {
 	Error string          `json:"error,omitempty"`
 }
 
-// wsError is sent by the server for protocol errors.
+// wsSubscribed is sent by the server once a subscription is in place: from
+// here on every change of the watch reaches the client (an event watch has
+// placed its cursor), and it comes before the subscription's first update.
+// Until it arrives a client cannot know whether something that happens now
+// will reach it, so a client counts as subscribed only from this message.
+type wsSubscribed struct {
+	Type     string `json:"type"` // "subscribed"
+	API      string `json:"api"`
+	Instance string `json:"instance"`
+	Func     string `json:"func"`
+}
+
+// wsError is sent by the server for protocol errors. A refused subscribe
+// names the subscription, so the client waiting for its acknowledgement
+// (wsSubscribed) learns it will not come.
 type wsError struct {
-	Type    string `json:"type"` // "error"
-	Message string `json:"message"`
+	Type     string `json:"type"` // "error"
+	Message  string `json:"message"`
+	API      string `json:"api,omitempty"`
+	Instance string `json:"instance,omitempty"`
+	Func     string `json:"func,omitempty"`
 }
 
 // --- WebSocket handler ---
@@ -448,20 +465,15 @@ func (c *wsConn) writeJSON(v interface{}) error {
 	return c.conn.Write(c.ctx, websocket.MessageText, data)
 }
 
-func (c *wsConn) writeBinary(data []byte) error {
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	return c.conn.Write(c.ctx, websocket.MessageBinary, data)
-}
-
 // writeUpdate marshals and writes a watch update, but only if subCtx is still
 // active. The subCtx check is done under writeMu, which serializes all writes.
 //
-// handleSubscribe cancels a superseded subscription's context BEFORE it creates
-// the replacement subscription's goroutine. Combined with the check-under-lock
-// here, this guarantees a cancelled subscription can never write after its
-// successor: if the successor has written, the predecessor's ctx was already
-// cancelled, so its check fails and it drops the message. Without this, a
+// handleSubscribe cancels a superseded subscription's context BEFORE it writes
+// the replacement's acknowledgement and starts its goroutine. Combined with
+// the check-under-lock here (writeSub), this guarantees a cancelled
+// subscription can never write after its successor's ack: once the ack is
+// written, the predecessor's ctx is already cancelled, so its check fails and
+// it drops the message. Without this, a
 // cancelled subscription's immediate first-poll snapshot (a full meta message)
 // could still be scheduled and arrive AFTER the new subscription's snapshot,
 // clobbering it on the client — which made newly-added watch items show up with
@@ -479,12 +491,20 @@ func (c *wsConn) writeUpdate(subCtx context.Context, v interface{}) error {
 	if err != nil {
 		return err
 	}
+	return c.writeSub(subCtx, websocket.MessageText, data)
+}
+
+// writeSub writes one frame of a subscription. Every subscription frame,
+// text or binary, goes through here: the subCtx check under writeMu is what
+// keeps a superseded subscription's in-flight frame from following its
+// successor's ack (see writeUpdate).
+func (c *wsConn) writeSub(subCtx context.Context, typ websocket.MessageType, data []byte) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 	if err := subCtx.Err(); err != nil {
 		return err // subscription superseded or connection gone — drop
 	}
-	return c.conn.Write(c.ctx, websocket.MessageText, data)
+	return c.conn.Write(c.ctx, typ, data)
 }
 
 func (c *wsConn) sendError(msg string) {
@@ -511,7 +531,22 @@ func (c *wsConn) readLoop() {
 		case "subscribe":
 			var sub wsSubscribe
 			if err := json.Unmarshal(data, &sub); err != nil {
-				c.sendError("invalid subscribe message")
+				// Every subscribe gets exactly one answer naming it: a
+				// client matches answers to its pending subscribes by
+				// name, in order, and an unnamed refusal would leave one
+				// waiting and shift the next answer onto it. The names
+				// alone usually still decode (a bad rate_ms or args).
+				var names struct {
+					API      string `json:"api"`
+					Instance string `json:"instance"`
+					Func     string `json:"func"`
+				}
+				if json.Unmarshal(data, &names) == nil {
+					c.refuseSubscribe(wsSubscribe{API: names.API, Instance: names.Instance, Func: names.Func},
+						"invalid subscribe message: "+err.Error())
+				} else {
+					c.sendError("invalid subscribe message")
+				}
 				continue
 			}
 			c.handleSubscribe(sub)
@@ -538,10 +573,16 @@ func (c *wsConn) readLoop() {
 	}
 }
 
+// refuseSubscribe answers a subscribe that is not in place with an error
+// naming it.
+func (c *wsConn) refuseSubscribe(sub wsSubscribe, msg string) {
+	_ = c.writeJSON(wsError{Type: "error", Message: msg, API: sub.API, Instance: sub.Instance, Func: sub.Func})
+}
+
 func (c *wsConn) handleSubscribe(sub wsSubscribe) {
 	api := c.handler.registry.Get(sub.API, sub.Instance)
 	if api == nil {
-		c.sendError(fmt.Sprintf("unknown API: %s/%s", sub.API, sub.Instance))
+		c.refuseSubscribe(sub, fmt.Sprintf("unknown API: %s/%s", sub.API, sub.Instance))
 		return
 	}
 
@@ -553,7 +594,7 @@ func (c *wsConn) handleSubscribe(sub wsSubscribe) {
 		}
 	}
 	if watchMeta == nil {
-		c.sendError(fmt.Sprintf("unknown watch function: %s", sub.Func))
+		c.refuseSubscribe(sub, fmt.Sprintf("unknown watch function: %s", sub.Func))
 		return
 	}
 
@@ -575,16 +616,27 @@ func (c *wsConn) handleSubscribe(sub wsSubscribe) {
 		// The API was unregistered between Get and here (a racing unload).
 		delete(c.subs, key)
 		c.mu.Unlock()
-		c.sendError(fmt.Sprintf("unknown API: %s/%s", sub.API, sub.Instance))
+		c.refuseSubscribe(sub, fmt.Sprintf("unknown API: %s/%s", sub.API, sub.Instance))
 		return
 	}
 	c.subs[key] = wsSub{cancel: cancelFn, untrack: untrack}
 	c.mu.Unlock()
 
+	// The acknowledgement goes out once the watch is set up (a factory has
+	// run, an event watch's cursor is placed) and before the push goroutine
+	// exists, so it precedes the subscription's first update. It is written
+	// while the registry counts the loop (loopDone below): a peer that does
+	// not read holds an unregister of the instance for as long as any push
+	// write to it would, until the keepalive ends the connection.
+	ack := func() {
+		_ = c.writeJSON(wsSubscribed{Type: "subscribed", API: sub.API, Instance: sub.Instance, Func: sub.Func})
+	}
+
 	// Start the push goroutine. loopDone signals the registry when the loop
 	// has actually exited — UnregisterByInstance waits on it before the
 	// module behind the callbacks is destroyed.
 	if watchMeta.BinaryWatch != nil {
+		ack()
 		go func() {
 			defer loopDone()
 			c.pushLoopBinary(subCtx, sub.Func, rate, watchMeta.BinaryWatch)
@@ -592,7 +644,7 @@ func (c *wsConn) handleSubscribe(sub wsSubscribe) {
 	} else if watchMeta.Factory != nil {
 		watchFn, err := watchMeta.Factory(sub.Args)
 		if err != nil {
-			c.sendError(fmt.Sprintf("watch factory error: %v", err))
+			c.refuseSubscribe(sub, fmt.Sprintf("watch factory error: %v", err))
 			cancelFn()
 			loopDone()
 			c.mu.Lock()
@@ -605,11 +657,13 @@ func (c *wsConn) handleSubscribe(sub wsSubscribe) {
 			c.mu.Unlock()
 			return
 		}
+		ack()
 		go func() {
 			defer loopDone()
 			c.pushLoop(subCtx, sub.API, sub.Instance, sub.Func, rate, watchFn, watchMeta.Delta, watchMeta.Events)
 		}()
 	} else {
+		ack()
 		go func() {
 			defer loopDone()
 			c.pushLoop(subCtx, sub.API, sub.Instance, sub.Func, rate, watchMeta.Watch, watchMeta.Delta, watchMeta.Events)
@@ -823,8 +877,8 @@ func (c *wsConn) pushLoopBinary(ctx context.Context, funcName string, rate time.
 			copy(frame, prefix)
 			copy(frame[len(prefix):], payload)
 
-			if err := c.writeBinary(frame); err != nil {
-				return // write failed — connection dead
+			if err := c.writeSub(ctx, websocket.MessageBinary, frame); err != nil {
+				return // write failed or subscription superseded
 			}
 			sentGen = gen
 		}
