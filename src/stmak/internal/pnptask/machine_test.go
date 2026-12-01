@@ -515,12 +515,6 @@ func (f *fakeMotion) setMotionState(state int32) {
 	f.st.MotionState = state
 }
 
-func (f *fakeMotion) setPosFb(x, y float64) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.posFb.X, f.posFb.Y = x, y
-}
-
 // setPos parks the machine at a position, feedback and command alike — where a
 // homing sequence would leave it.
 func (f *fakeMotion) setPos(x, y, z float64) {

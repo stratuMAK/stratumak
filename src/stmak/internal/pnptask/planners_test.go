@@ -251,11 +251,6 @@ func TestPlannersAllowStationBlockedInOneScene(t *testing.T) {
 	}
 }
 
-// threeDrawingSection is pnptaskSection with a third dead-zone drawing, for the
-// cases that need a station usable in one scene and blocked in two others.
-const threeDrawingSection = pnptaskSection + `DEADZONE_FILE = zones_c.dxf
-`
-
 func TestPlannersRejectBadPositions(t *testing.T) {
 	// Blocked in *every* configured drawing: the one case where a station
 	// inside a dead zone is still a configuration error, because no selector

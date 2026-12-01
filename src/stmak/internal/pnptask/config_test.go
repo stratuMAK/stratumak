@@ -20,7 +20,6 @@ import (
 const (
 	zonesA       = "zones_a.dxf"
 	zonesB       = "zones_b.dxf"
-	zonesC       = "zones_c.dxf"
 	fixtureClear = "zones.dxf"
 	fixtureBlock = "zones_blocked.dxf"
 	fixtureOpen  = "zones_open.dxf"

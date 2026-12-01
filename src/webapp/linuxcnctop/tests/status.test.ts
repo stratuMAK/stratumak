@@ -47,6 +47,9 @@ describe('snapshots', () => {
   });
 
   it('does not highlight the first snapshot', async () => {
+    // The clock stands still: the verdict is about which rows changed, not
+    // about how long the host took between the push and the look.
+    vi.useFakeTimers({ toFake: ['Date'] });
     const { store, ws } = await connectStore();
     ws.pushStat(makeStat());
     const now = Date.now();
@@ -54,6 +57,9 @@ describe('snapshots', () => {
   });
 
   it('highlights only the fields that changed', async () => {
+    // The clock stands still: the verdict is about which rows changed, not
+    // about how long the host took between the push and the look.
+    vi.useFakeTimers({ toFake: ['Date'] });
     const { store, ws } = await connectStore();
     ws.pushStat(makeStat());
     ws.pushStat(makeStat({ heartbeat: 1 }));
@@ -114,6 +120,9 @@ describe('delta frames', () => {
   });
 
   it('highlights only the delta keys', async () => {
+    // The clock stands still: the verdict is about which rows changed, not
+    // about how long the host took between the push and the look.
+    vi.useFakeTimers({ toFake: ['Date'] });
     const { store, ws } = await connectStore();
     ws.pushStat(makeStat());
     ws.pushStatDelta({ estop: 1 });

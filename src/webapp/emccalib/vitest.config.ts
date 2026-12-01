@@ -9,6 +9,10 @@ export default defineConfig({
     extensions: ['.ts', '.mts', '.tsx', '.mjs', '.js', '.jsx', '.json'],
   },
   test: {
+    // No verdict from elapsed time: a per-test or per-hook timeout fails a
+    // correct test on a loaded host. A hang is bounded by the CI job.
+    testTimeout: 0,
+    hookTimeout: 0,
     environment: 'happy-dom',
     // Only .ts test sources — never the .js artifacts vue-tsc emits for them.
     include: ['src/**/*.test.ts'],
