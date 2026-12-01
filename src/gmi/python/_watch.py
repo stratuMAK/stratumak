@@ -34,8 +34,19 @@ class WatchClient:
     ``subscribe`` is the subscription message without the ``action`` key; it is
     re-sent after every (re)connect. ``on_update(func, data)`` runs on the loop
     thread for every update frame; exceptions in it are logged, never fatal.
-    ``on_connect(client)``, if set, is awaited after every successful
-    subscribe — use it to re-issue server-side setup calls (e.g. start_logger).
+    ``on_connect(client)``, if set, is awaited after every connect, before the
+    subscribe is sent — use it to re-issue server-side setup calls (e.g.
+    start_logger, clear_logger): the server handles a connection's frames in
+    order, so they take effect before the subscription's first poll.
+
+    A subscribe is successful when the server acknowledges it (a "subscribed"
+    frame naming it): from then on every change of the watch reaches the
+    client — for an event watch, every event published after it. Until then
+    the client is not connected, whatever the socket says. A subscribe the
+    server refuses (an "error" frame naming it) leaves it not connected,
+    ``refusal`` says why (until the next acknowledgement), and the client
+    reconnects and tries again with backoff (the API may not be registered
+    yet): a refusal does not end a wait for the acknowledgement.
     """
 
     _RECONNECT_MAX_DELAY = 5.0
@@ -60,23 +71,37 @@ class WatchClient:
         self.on_connect = None  # optional async callable(client)
         self._loop = None
         self._ws = None
+        # Set while the server has acknowledged the subscribe on the
+        # current socket.
         self._connected = threading.Event()
+        # The last refusal since the last acknowledgement.
+        self.refusal = None
         self._stopping = False
         self._announced_down = False
         self._next_id = 1
         self._thread = None
         self._task = None  # the _main task, so stop() can cancel it
 
-    def start(self, wait: float = 5.0):
-        """Start the background thread; block up to ``wait`` for the first
-        subscribe (returns regardless — the client keeps retrying behind the
-        scenes, so a slow server degrades to late delivery, not a dead channel)."""
+    def start(self, wait: float = 5.0) -> bool:
+        """Start the background thread; block up to ``wait`` for the server
+        to acknowledge the subscribe (refusals in between are retried).
+        Returns whether it was acknowledged. Without one the client keeps
+        retrying behind the scenes, so a slow server degrades to late
+        delivery, not a dead channel; a caller that needs every message from
+        here on checks the result (``refusal`` says why, if refused)."""
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
-        self._connected.wait(timeout=wait)
+        return self.wait_subscribed(wait)
+
+    def wait_subscribed(self, timeout: Optional[float] = None) -> bool:
+        """Wait up to ``timeout`` for the server to acknowledge the subscribe;
+        report whether the subscription is acknowledged."""
+        self._connected.wait(timeout=timeout)
+        return self.connected
 
     @property
     def connected(self) -> bool:
+        """The server has acknowledged the subscription on the current socket."""
         return self._connected.is_set() and self._ws is not None
 
     def _run(self):
@@ -106,7 +131,7 @@ class WatchClient:
 
     async def _main(self):
         self._task = asyncio.current_task()
-        backoff = 0.25
+        self._backoff = 0.25
         while not self._stopping:
             try:
                 self._ws = await websockets.connect(
@@ -116,14 +141,9 @@ class WatchClient:
                     open_timeout=self._OPEN_TIMEOUT,
                     close_timeout=self._CLOSE_TIMEOUT,
                 )
-                await self._ws.send(json.dumps(self._subscribe))
                 if self.on_connect is not None:
                     await self.on_connect(self)
-                if self._announced_down:
-                    print(f"gmi.{self._name}: reconnected", file=sys.stderr)
-                self._announced_down = False
-                self._connected.set()
-                backoff = 0.25
+                await self._ws.send(json.dumps(self._subscribe))
                 await self._recv_loop()
                 # recv loop only returns on server-closed socket; fall through
                 # to reconnect.
@@ -136,6 +156,8 @@ class WatchClient:
                           f"({e}); retrying", file=sys.stderr)
                     self._announced_down = True
             finally:
+                # What was acknowledged was on this socket.
+                self._connected.clear()
                 ws, self._ws = self._ws, None
                 if ws is not None:
                     try:
@@ -156,10 +178,10 @@ class WatchClient:
             # here too rather than letting it escape as an unhandled-in-thread
             # traceback.
             try:
-                await asyncio.sleep(backoff)
+                await asyncio.sleep(self._backoff)
             except asyncio.CancelledError:
                 return
-            backoff = min(backoff * 2, self._RECONNECT_MAX_DELAY)
+            self._backoff = min(self._backoff * 2, self._RECONNECT_MAX_DELAY)
 
     async def _recv_loop(self):
         async for raw in self._ws:
@@ -170,7 +192,9 @@ class WatchClient:
                       file=sys.stderr)
                 continue
             mtype = msg.get("type")
-            if mtype == "update":
+            if mtype == "subscribed" and self._names_mine(msg):
+                await self._acknowledged()
+            elif mtype == "update":
                 try:
                     self._on_update(msg.get("func"), msg.get("data"))
                 except Exception as e:
@@ -179,8 +203,26 @@ class WatchClient:
                           file=sys.stderr)
             elif mtype == "error":
                 print(f"gmi.{self._name}: server error: {msg}", file=sys.stderr)
+                if self._names_mine(msg):
+                    self.refusal = msg.get("message")
+                    # Not subscribed on this socket: start over (backoff).
+                    raise ConnectionError(f"subscribe refused: {self.refusal}")
             # "result" frames of fire-and-forget calls carry no payload the
             # callers wait for; errors arrive as type "error" above.
+
+    def _names_mine(self, msg: dict) -> bool:
+        """Whether a subscribed/error frame is about this client's subscribe."""
+        sub = self._subscribe
+        return all(msg.get(k) == sub.get(k) for k in ("api", "instance", "func"))
+
+    async def _acknowledged(self):
+        """The server has the subscription in place: count as connected."""
+        if self._announced_down:
+            print(f"gmi.{self._name}: reconnected", file=sys.stderr)
+        self._announced_down = False
+        self._backoff = 0.25
+        self.refusal = None
+        self._connected.set()
 
     # ─── Fire-and-forget calls ───
 

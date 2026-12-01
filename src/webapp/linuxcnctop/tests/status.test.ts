@@ -222,6 +222,30 @@ describe('connection loss', () => {
     expect(store.state.watchStale).toBe(false);
   });
 
+  it('retries a refused subscribe as a lost connection, with backoff', async () => {
+    vi.useFakeTimers();
+    FakeWebSocket.refuse = 'unknown API: emcstat/milltask';
+    const { statusStore: store } = await import('../src/stores/status');
+    void store.connect();
+    await flushMicrotasks();
+    const ws = FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
+    ws.open();
+    await flushMicrotasks();
+    // Refused: not live, the socket is closed, a reconnect is pending.
+    expect(store.state.watchOk).toBe(false);
+    expect(ws.readyState).toBe(3);
+    expect(store.state.watchReconnecting).toBe(true);
+
+    FakeWebSocket.refuse = null;
+    await vi.advanceTimersByTimeAsync(1000);
+    const next = FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
+    expect(next).not.toBe(ws);
+    next.open();
+    await flushMicrotasks();
+    expect(store.state.watchOk).toBe(true);
+    expect(store.state.watchReconnecting).toBe(false);
+  });
+
   it('clears stale on the first frame even while frozen', async () => {
     vi.useFakeTimers();
     const { store, ws } = await connectStore();

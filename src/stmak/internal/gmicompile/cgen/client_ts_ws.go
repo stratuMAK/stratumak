@@ -113,6 +113,9 @@ func (g *clientTSWSGen) emitClient() {
 	g.printf("  private callbacks = new Map<string, (data: unknown) => void>();\n")
 	g.printf("  private binaryCallbacks = new Map<string, (data: ArrayBuffer) => void>();\n")
 	g.printf("  private pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();\n")
+	// Subscribes waiting for the server's answer, per watch in send order:
+	// the server answers them in the order it reads them.
+	g.printf("  private subscribing = new Map<string, { resolve: () => void; reject: (e: Error) => void }[]>();\n")
 	g.printf("  private nextId = 1;\n")
 	g.printf("  onClose?: () => void;\n\n")
 
@@ -136,6 +139,10 @@ func (g *clientTSWSGen) emitClient() {
 	g.printf("          p.reject(new Error('WebSocket closed'));\n")
 	g.printf("        }\n")
 	g.printf("        this.pending.clear();\n")
+	g.printf("        for (const [, waiters] of this.subscribing) {\n")
+	g.printf("          for (const w of waiters) w.reject(new Error('WebSocket closed before the subscription was acknowledged'));\n")
+	g.printf("        }\n")
+	g.printf("        this.subscribing.clear();\n")
 	g.printf("        this.onClose?.();\n")
 	g.printf("      };\n")
 	g.printf("    });\n")
@@ -157,6 +164,8 @@ func (g *clientTSWSGen) emitClient() {
 	g.printf("    if (msg.type === 'update') {\n")
 	g.printf("      const cb = this.callbacks.get(msg.func);\n")
 	g.printf("      if (cb) cb(msg.data);\n")
+	g.printf("    } else if (msg.type === 'subscribed' || msg.type === 'error') {\n")
+	g.printf("      this.answerSubscribe(msg);\n")
 	g.printf("    } else if (msg.type === 'result') {\n")
 	g.printf("      const p = this.pending.get(msg.id);\n")
 	g.printf("      if (p) {\n")
@@ -168,6 +177,54 @@ func (g *clientTSWSGen) emitClient() {
 	g.printf("        }\n")
 	g.printf("      }\n")
 	g.printf("    }\n")
+	g.printf("  }\n\n")
+
+	// answerSubscribe / sendSubscribe — the subscribe acknowledgement
+	g.printf("  /** Settle the oldest waiting subscribe a 'subscribed' or 'error' frame names\n")
+	g.printf("   *  (an error naming no subscription has no one waiting for it). */\n")
+	g.printf("  private answerSubscribe(msg: { type: string; api?: string; instance?: string; func?: string; message?: string }): void {\n")
+	g.printf("    if (msg.api !== this.api || msg.instance !== this.instance || msg.func === undefined) return;\n")
+	g.printf("    const waiters = this.subscribing.get(msg.func);\n")
+	g.printf("    const w = waiters?.shift();\n")
+	g.printf("    if (waiters && waiters.length === 0) this.subscribing.delete(msg.func);\n")
+	g.printf("    if (!w) return;\n")
+	if g.hasStructDelta() {
+		// Frames after an acknowledgement are the new subscription's, and its
+		// first is a full snapshot: the old merge base must not survive under
+		// it (keys the new snapshot lacks would linger).
+		g.printf("    if (msg.type === 'subscribed') this.deltaState.delete(msg.func);\n")
+	}
+	g.printf("    if (msg.type === 'subscribed') {\n")
+	g.printf("      w.resolve();\n")
+	g.printf("    } else {\n")
+	g.printf("      w.reject(new Error(msg.message ?? 'subscribe refused'));\n")
+	g.printf("    }\n")
+	g.printf("  }\n\n")
+	g.printf("  /** Send a subscribe frame; the promise settles with the server's answer:\n")
+	g.printf("   *  resolved once the subscription is in place (every change after that is\n")
+	g.printf("   *  delivered), rejected when it is refused or the socket closes first. */\n")
+	g.printf("  private sendSubscribe(funcName: string, frame: string): Promise<void> {\n")
+	g.printf("    let answered: Promise<void>;\n")
+	// Only an OPEN socket (readyState 1) takes the frame: send() throws on a
+	// CONNECTING one, and on CLOSING/CLOSED it drops the frame silently while
+	// the close that settles waiters has run or is about to. Either way the
+	// caller gets one error channel, the rejected promise.
+	g.printf("    if (!this.ws || this.ws.readyState !== 1) {\n")
+	g.printf("      answered = Promise.reject(new Error('not connected'));\n")
+	g.printf("    } else {\n")
+	g.printf("      // Sent first, then waiting: send() on an open socket only queues, and\n")
+	g.printf("      // the answer is read on a later task.\n")
+	g.printf("      this.ws.send(frame);\n")
+	g.printf("      answered = new Promise<void>((resolve, reject) => {\n")
+	g.printf("        const waiters = this.subscribing.get(funcName) ?? [];\n")
+	g.printf("        waiters.push({ resolve, reject });\n")
+	g.printf("        this.subscribing.set(funcName, waiters);\n")
+	g.printf("      });\n")
+	g.printf("    }\n")
+	g.printf("    // A caller that does not wait for the answer gets no unhandled rejection;\n")
+	g.printf("    // one that awaits it still sees the error.\n")
+	g.printf("    answered.catch(() => {});\n")
+	g.printf("    return answered;\n")
 	g.printf("  }\n\n")
 
 	// handleBinaryMessage — binary frames use "funcName\0payload" format
@@ -187,7 +244,7 @@ func (g *clientTSWSGen) emitClient() {
 	g.printf("  }\n\n")
 
 	// subscribe (generic)
-	g.printf("  subscribe(funcName: string, rateMs: number, callback: (data: unknown) => void, args?: Record<string, unknown>): void {\n")
+	g.printf("  subscribe(funcName: string, rateMs: number, callback: (data: unknown) => void, args?: Record<string, unknown>): Promise<void> {\n")
 	g.printf("    this.callbacks.set(funcName, callback);\n")
 	g.printf("    const msg: Record<string, unknown> = {\n")
 	g.printf("      action: 'subscribe',\n")
@@ -199,7 +256,7 @@ func (g *clientTSWSGen) emitClient() {
 	g.printf("    if (args) { msg.args = args; }\n")
 	// bigint replacer: watch args may carry 64-bit fields (typed bigint,
 	// wire = JSON string per G-M4); JSON.stringify throws on a bare bigint.
-	g.printf("    this.ws?.send(JSON.stringify(msg, (_k, v) => typeof v === 'bigint' ? String(v) : v));\n")
+	g.printf("    return this.sendSubscribe(funcName, JSON.stringify(msg, (_k, v) => typeof v === 'bigint' ? String(v) : v));\n")
 	g.printf("  }\n\n")
 
 	// @watch_delta merge state — emitted only when some watch declares it, so
@@ -286,10 +343,10 @@ func (g *clientTSWSGen) emitSubscribeMethods() {
 			// For []u8 watch functions (binary transfers), use ArrayBuffer callback
 			if fn.Return.Kind == ast.TypeSlice && fn.Return.Elem != nil &&
 				fn.Return.Elem.Kind == ast.TypePrimitive && fn.Return.Elem.Name == "u8" {
-				g.printf("  subscribe%s(callback: (data: ArrayBuffer) => void, rateMs = %s): void {\n",
+				g.printf("  subscribe%s(callback: (data: ArrayBuffer) => void, rateMs = %s): Promise<void> {\n",
 					toPascalCase(fn.Name), defaultRate)
 				g.printf("    this.binaryCallbacks.set('%s', callback);\n", fn.Name)
-				g.printf("    this.ws?.send(JSON.stringify({\n")
+				g.printf("    return this.sendSubscribe('%s', JSON.stringify({\n", fn.Name)
 				g.printf("      action: 'subscribe',\n")
 				g.printf("      api: this.api,\n")
 				g.printf("      instance: this.instance,\n")
@@ -316,7 +373,7 @@ func (g *clientTSWSGen) emitSubscribeMethods() {
 							g.printf(", %s: %s", toCamelCaseTS(p.Name), pType)
 						}
 					}
-					g.printf("): void {\n")
+					g.printf("): Promise<void> {\n")
 					g.printf("    const args: Record<string, unknown> = {};\n")
 					for _, p := range fn.Params {
 						pName := toCamelCaseTS(p.Name)
@@ -327,17 +384,17 @@ func (g *clientTSWSGen) emitSubscribeMethods() {
 							g.printf("    args['%s'] = %s;\n", p.Name, tsParamSend(pName, p.Type))
 						}
 					}
-					g.printf("    this.subscribe('%s', rateMs, %s, args);\n", fn.Name, g.reviveCallback(fn, *fn.Return, retType))
+					g.printf("    return this.subscribe('%s', rateMs, %s, args);\n", fn.Name, g.reviveCallback(fn, *fn.Return, retType))
 				} else {
-					g.printf("  subscribe%s(callback: (data: %s) => void, rateMs = %s): void {\n",
+					g.printf("  subscribe%s(callback: (data: %s) => void, rateMs = %s): Promise<void> {\n",
 						toPascalCase(fn.Name), retType, defaultRate)
-					g.printf("    this.subscribe('%s', rateMs, %s);\n", fn.Name, g.reviveCallback(fn, *fn.Return, retType))
+					g.printf("    return this.subscribe('%s', rateMs, %s);\n", fn.Name, g.reviveCallback(fn, *fn.Return, retType))
 				}
 			}
 		} else {
-			g.printf("  subscribe%s(callback: (data: unknown) => void, rateMs = %s): void {\n",
+			g.printf("  subscribe%s(callback: (data: unknown) => void, rateMs = %s): Promise<void> {\n",
 				toPascalCase(fn.Name), defaultRate)
-			g.printf("    this.subscribe('%s', rateMs, callback);\n", fn.Name)
+			g.printf("    return this.subscribe('%s', rateMs, callback);\n", fn.Name)
 		}
 		g.printf("  }\n\n")
 

@@ -177,13 +177,89 @@ mod = importlib.util.module_from_spec(spec)
 sys.modules["genclient"] = mod  # dataclasses resolves cls.__module__ here
 spec.loader.exec_module(mod)
 
+import json
+
 class FakeWS:
-    async def send(self, msg):
+    """Answers a subscribe as the server does: acknowledged (subscribe
+    returns once the server has the subscription in place), or refused."""
+    def __init__(self, client, refuse=None):
+        self.client, self.refuse = client, refuse
+    async def send(self, raw):
+        msg = json.loads(raw)
+        if msg.get("action") != "subscribe":
+            return
+        names = {k: msg[k] for k in ("api", "instance", "func")}
+        err = RuntimeError(self.refuse) if self.refuse else None
+        asyncio.get_event_loop().call_soon(self.client._answer_subscribe, names, err)
+
+class SilentWS:
+    """Takes subscribes and answers none of them (the test answers)."""
+    async def send(self, raw):
         pass
+
+# Two subscribes to one watch are answered in send order, neither orphaned.
+async def _two_pending():
+    c = mod.LivestatWatchClient("ws://test")
+    c._ws = SilentWS()
+    first = asyncio.ensure_future(c.subscribe("get_stat", 50, print))
+    second = asyncio.ensure_future(c.subscribe("get_stat", 50, print))
+    await asyncio.sleep(0)
+    names = {"api": c.api, "instance": c.instance, "func": "get_stat"}
+    c._answer_subscribe(names, RuntimeError("refused"))
+    c._answer_subscribe(names, None)
+    try:
+        await first
+        raise AssertionError("the first subscribe was not refused")
+    except RuntimeError:
+        pass
+    await second
+    assert not c._subscribing, c._subscribing
+asyncio.run(_two_pending())
+
+class EagerWS:
+    """Answers within send, as a receive loop that ran while send yielded
+    (backpressure) does: the subscribe must already be waiting."""
+    def __init__(self, client):
+        self.client = client
+    async def send(self, raw):
+        msg = json.loads(raw)
+        self.client._answer_subscribe({k: msg[k] for k in ("api", "instance", "func")}, None)
+
+async def _eager():
+    c = mod.LivestatWatchClient("ws://test")
+    c._ws = EagerWS(c)
+    # A hang guard only: the fixed client returns at once, the broken one never.
+    await asyncio.wait_for(c.subscribe("get_stat", 50, print), 60)
+    assert not c._subscribing, c._subscribing
+asyncio.run(_eager())
+
+# A subscribe whose send fails leaves nothing waiting.
+class BrokenWS:
+    async def send(self, raw):
+        raise ConnectionError("gone")
+async def _broken():
+    c = mod.LivestatWatchClient("ws://test")
+    c._ws = BrokenWS()
+    try:
+        await c.subscribe("get_stat", 50, print)
+        raise AssertionError("a failed send subscribed")
+    except ConnectionError:
+        pass
+    assert not c._subscribing, c._subscribing
+asyncio.run(_broken())
+
+# A refused subscribe raises instead of returning as if subscribed.
+refused = mod.LivestatWatchClient("ws://test")
+refused._ws = FakeWS(refused, refuse="unknown watch function: get_stat")
+try:
+    asyncio.run(refused.subscribe_get_stat(callback=print))
+    raise AssertionError("a refused subscribe returned")
+except RuntimeError as e:
+    assert "unknown watch function" in str(e), e
 
 # --- Async client path: typed subscribe merges on the client itself. ---
 client = mod.LivestatWatchClient("ws://test")
-client._ws = FakeWS()
+client._ws = FakeWS(client)
 got = []
 asyncio.run(client.subscribe_get_stat(callback=got.append))
 cb = client._callbacks["get_stat"]
@@ -192,6 +268,14 @@ cb({"heartbeat": 2})                    # delta frame: only the changed key
 assert len(got) == 2, got
 assert got[1].boot_id == 7, got[1]      # merged AND converted to int
 assert got[1].heartbeat == 2, got[1]
+
+# A resubscribe's acknowledgement drops the old merge base: the new
+# subscription starts with a full snapshot of its own.
+assert "get_stat" in client._delta_state
+asyncio.run(client.subscribe_get_stat(callback=got.append))
+assert "get_stat" not in client._delta_state, client._delta_state
+cb = client._callbacks["get_stat"]
+cb({"boot_id": "7", "heartbeat": 5})
 
 # Unsubscribe clears the merge base.
 asyncio.run(client.unsubscribe("get_stat"))
