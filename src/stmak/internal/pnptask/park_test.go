@@ -58,13 +58,11 @@ func TestParkedPublishedBeforeBusyFalls(t *testing.T) {
 	f := newParkFixture(t, parkTweak)
 	var mu sync.Mutex
 	seen, parked := false, false
-	f.sim.inLoop(t, func() {
-		f.sim.onBusyFall = func() {
-			mu.Lock()
-			defer mu.Unlock()
-			seen, parked = true, f.m.pins.parked.Get()
-		}
-	})
+	f.sim.onBusyFall = func() {
+		mu.Lock()
+		defer mu.Unlock()
+		seen, parked = true, f.m.pins.parked.Get()
+	}
 	f.press(f.m.pins.park)
 	f.eventually("parked", func() bool { return f.bit("parked") })
 	f.eventually("busy to clear", func() bool { return !f.bit("busy") })
