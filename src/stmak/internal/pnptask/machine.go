@@ -88,10 +88,6 @@ const (
 	// modeResend is how often a mode switch motion has not taken yet is sent
 	// again (setMotionMode), the old control cycle's pace.
 	modeResend = 10 * time.Millisecond
-
-	// settleMargin is added to every settle time: the feedback a settle waits
-	// for is judged on the first frame past it.
-	settleMargin = 2 * time.Millisecond
 )
 
 // loopTiming is the part of the loop's timing the tests run at another pace.
@@ -495,11 +491,12 @@ func (c *control) start() {
 // Still opened is NOT that (pre-merge review 2026-09-08): it means the gripper
 // has not actuated yet — the close output was re-driven a few cycles ago, and
 // a pneumatic gripper is nowhere near shut after PICK_SETTLE_TIME's default of
-// 0 (two cycles). Reading it as "part gone" dropped the close output on a part
-// the record correctly described, mid re-grip, and lost the §8 swap
-// obligation with it. The verdict is re-armed instead, warned once, exactly as
-// updateManualGrip treats the same reading: the close output stays high and
-// the record stands until the gripper answers.
+// 0 (one frame after the close reached its pin). Reading it as "part gone"
+// dropped the close output on a part the record correctly described, mid
+// re-grip, and lost the §8 swap obligation with it. The verdict is re-armed
+// instead, warned once, exactly as updateManualGrip treats the same reading:
+// the close output stays high and the record stands until the gripper
+// answers.
 //
 // It reports whether any record is still waiting on that answer.
 func (c *control) verifyRestoredHeld() (pending bool) {
@@ -544,12 +541,33 @@ func (c *control) verifyRestoredHeld() (pending bool) {
 	return pending
 }
 
+// heldVerifyReady reports whether the pending restored-held check may read
+// the feedback in this frame: past heldVerify, and past the pick settle time
+// from each checked picker's close output reaching its pin (gripDue) -- a
+// restored record re-drove that output just before the loop started, and the
+// gripper's answer to it is what the check reads. It asks for the wake it is
+// still short of.
+func (c *control) heldVerifyReady() bool {
+	ready := true
+	for n := range c.m.world.restoredHeld {
+		if c.m.world.restoredHeld[n] && c.m.world.held[n].present && !c.gripJudgeable(n, c.heldVerify) {
+			ready = false
+		}
+	}
+	if ready && c.now < c.heldVerify {
+		c.wakeBy(c.heldVerify)
+		ready = false
+	}
+	return ready
+}
+
 // settleRestoredHeld runs any pending restored-held validation to completion
 // before the caller may trust the held records. The countdown normally ticks in
 // step(), but a job blocks step() for its whole duration — a start-job arriving
 // inside the settle window would otherwise validate against records nothing has
 // verified yet (runJob is the caller). The wait is bounded by the settle time
-// scheduled at start and still runs the abort check at every wake.
+// from the close outputs' arrival on their pins (heldVerifyReady) and still
+// runs the abort check at every wake.
 //
 // A validation that re-arms — the gripper has not actuated — ends the job
 // with PICKER_CLOSE_FAILED rather than waiting on: the auto path faults the
@@ -559,14 +577,13 @@ func (c *control) verifyRestoredHeld() (pending bool) {
 // has answered.
 func (c *control) settleRestoredHeld() error {
 	for c.heldVerify > 0 {
-		c.wakeBy(c.heldVerify)
-		if !c.tick() {
-			return errStopping
-		}
-		if err := c.abortCheck(); err != nil {
-			return err
-		}
-		if c.now < c.heldVerify {
+		if !c.heldVerifyReady() {
+			if !c.tick() {
+				return errStopping
+			}
+			if err := c.abortCheck(); err != nil {
+				return err
+			}
 			continue
 		}
 		c.heldVerify = 0
@@ -609,10 +626,54 @@ func (c *control) wakeBy(t time.Duration) {
 	}
 }
 
-// settleTime is a settle time in servo time, with the margin for the frame
-// that judges it.
+// settleTime is a settle time in servo time. A settle ends on the first frame
+// at or past its anchor plus this, and that frame has to be a later one than
+// the anchor's: a settle time of 0 is one servo time unit, so the judgement
+// still reads a frame sampled after the anchor.
 func settleTime(seconds float64) time.Duration {
-	return time.Duration(seconds*float64(time.Second)) + settleMargin
+	if d := time.Duration(seconds * float64(time.Second)); d > 0 {
+		return d
+	}
+	return time.Nanosecond
+}
+
+// gripDue is when picker pk's feedback answers the close output it is
+// commanded to now: settle after the cycle function's run that put that level
+// on the pin (pnp_rt_close_t). Not after the frame the loop wrote it from --
+// the command reaches the pin in the first run after its commit, a cycle
+// later at best and several on a loaded host, and every cycle of that came
+// off the settle time. ok is false while the commanded level is not on the
+// pin yet; the frame that shows it there rings (pnp_rt_sig_t.closes).
+//
+// A level that has stood on the pin for longer is due from when it came; the
+// callers add a not-before of their own (the call, the arming), since a
+// standing level says nothing about where the jaws are after the air came
+// back.
+func (c *control) gripDue(pk int, settle time.Duration) (due time.Duration, ok bool) {
+	cl := &c.m.rt.in.close[pk]
+	if (cl.level != 0) != c.m.pins.pickers[pk].close.Get() {
+		return 0, false
+	}
+	// The run that wrote the level read its inputs before: even a settle of
+	// 0 is judged on a later frame.
+	return time.Duration(cl.since_ns) + max(settle, time.Nanosecond), true
+}
+
+// gripJudgeable reports whether a grip check armed for notBefore may read
+// picker pk's feedback in this frame: past notBefore, and past the pick settle
+// time from the close output's arrival on the pin (gripDue). It asks for the
+// wake it is still short of.
+func (c *control) gripJudgeable(pk int, notBefore time.Duration) bool {
+	due, ok := c.gripDue(pk, settleTime(c.m.pins.pickSettleTime.Get()))
+	if !ok {
+		return false
+	}
+	due = max(due, notBefore)
+	if c.now < due {
+		c.wakeBy(due)
+		return false
+	}
+	return true
 }
 
 // tick is one wake of the loop (PNPTASK_RT_BOUNDARY.md §6.1): commit what the
@@ -1002,13 +1063,9 @@ func (c *control) step() {
 		}
 		return
 	}
-	if c.heldVerify > 0 {
-		if c.now >= c.heldVerify {
-			c.heldVerify = 0
-			c.verifyRestoredHeld()
-		} else {
-			c.wakeBy(c.heldVerify)
-		}
+	if c.heldVerify > 0 && c.heldVerifyReady() {
+		c.heldVerify = 0
+		c.verifyRestoredHeld()
 	}
 	// Runs in both modes: a mode switch between the manual close and the moment
 	// its feedback settles must not leave the record undecided, and the engine
@@ -1782,8 +1839,7 @@ func (c *control) updateManualGrip() {
 			c.manualGrip[i] = 0
 			continue
 		}
-		if c.now < c.manualGrip[i] {
-			c.wakeBy(c.manualGrip[i])
+		if !c.gripJudgeable(i, c.manualGrip[i]) {
 			continue
 		}
 		c.manualGrip[i] = 0
