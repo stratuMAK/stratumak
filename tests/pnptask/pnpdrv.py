@@ -268,6 +268,25 @@ class Machine:
         servo thread (pnptask.hal)."""
         return raw_get("pnp.scene.grants.count")
 
+    def xy_stands_still(self, n=30):
+        """Whether X and Y stay commanded at rest for n module cycles from
+        now, judged in every servo cycle (pnptask.hal counts the rises of
+        "X or Y commanded to move"), not from two position samples.
+
+        The count is read first, then the moving level: anything moving when
+        the count was read has stopped by the second read (or the level says
+        so), and any motion after that is a rise the count gains. Returns
+        (still, why).
+        """
+        starts = raw_get("pnp.xy.starts.count")
+        if raw_get("pnp.xy.moving.out"):
+            return False, "X/Y is moving at the start of the window"
+        self.cycles(n)
+        now = raw_get("pnp.xy.starts.count")
+        if now != starts:
+            return False, "X/Y started to move %d time(s) within %d cycles" % (now - starts, n)
+        return True, ""
+
     def wait_still(self, timeout=None):
         """Wait for the machine to come to rest, and for the module to have
         published the position it rests at.

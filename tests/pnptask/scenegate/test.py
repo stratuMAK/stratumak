@@ -34,11 +34,8 @@ s = m.snapshot()
 pnpdrv.check(s["busy"] and s["start-job"], "the job waits at the gate, still running")
 pnpdrv.check_eq(m.scene_grants(), grants, "the lock is not taken while the leg waits")
 pnpdrv.check(not s["proc.22.has-material"], "nothing reached the station")
-at = (s["picker.0.pos-x"], s["picker.0.pos-y"])
-m.cycles(30)
-s = m.snapshot()
-pnpdrv.check_eq((s["picker.0.pos-x"], s["picker.0.pos-y"]), at,
-                "the head stands still while it waits")
+still, why = m.xy_stands_still(30)
+pnpdrv.check(still, "the head stands still while it waits", lambda: why)
 
 grants = pnpdrv.raw_get("pnp.scene.grants.count")
 m.set("scene-hold", False)
