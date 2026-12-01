@@ -2317,7 +2317,13 @@ int hal_add_funct_to_thread_ex(const char *funct_name, const char *thread_name,
     funct_entry->funct_ptr = funct;
     funct_entry->arg = funct->arg;
     funct_entry->funct = funct->funct;
-    /* add the entry to the list */
+    /* add the entry to the list: a running thread follows the link to it
+       without the mutex, so the entry is complete -- contents and its own
+       links -- before a link to it is stored (a store barrier, which the
+       weakly ordered arm64 needs and the compiler needs everywhere) */
+    funct_entry->links.next = list_entry->next;
+    funct_entry->links.prev = list_entry;
+    __sync_synchronize();
     list_add_after((hal_list_t *) funct_entry, list_entry);
     /* update the function usage count */
     funct->users++;
@@ -2361,6 +2367,11 @@ static int retire_funct_entry(struct retired_entries *r, hal_funct_entry_t *e)
     next->prev = prev;
     /* entry->next stays: a cycle on this entry walks on to next. */
     __sync_synchronize();
+    /* The function is no longer used by this thread from here on: its
+       count goes now, while the funct is certainly alive -- by the time the
+       entry is freed, a component exit may have freed the funct. */
+    if (e->funct_ptr != NULL)
+	e->funct_ptr->users--;
     r->v[r->n++] = e;
     return 0;
 }
@@ -2373,8 +2384,10 @@ static void free_retired(struct retired_entries *r)
     if (r->n > 0) {
 	wait_threads_advance("function removal");
 	rtapi_mutex_get(&(hal_data->mutex));
-	for (i = 0; i < r->n; i++)
+	for (i = 0; i < r->n; i++) {
+	    r->v[i]->funct_ptr = NULL;	/* counted off at retire */
 	    free_funct_entry_struct(r->v[i]);
+	}
 	rtapi_mutex_give(&(hal_data->mutex));
     }
     free(r->v);
@@ -2435,6 +2448,13 @@ int hal_del_functs_by_comp_ex(int comp_id, char *err, int errlen)
 
     rtapi_mutex_give(&(hal_data->mutex));
     free_retired(&retired);
+    /* Past the barrier even when nothing was left to remove here: a
+       concurrent delf of one of these functions may have taken its entry off
+       already and still be waiting for its own barrier, with a cycle inside
+       the function.  The caller frees the module next, and that cycle
+       started before this call. */
+    if (removed == 0)
+	wait_threads_advance("function removal");
     return removed;
 }
 
@@ -3739,7 +3759,15 @@ static void free_funct_struct(hal_funct_t * funct)
     if (funct->users > 0) {
 	/* We can't casually delete the function, there are thread(s) which
 	   will call it.  So we must check all the threads and remove any
-	   funct_entrys that call this function */
+	   funct_entrys that call this function.  This runs under the mutex
+	   and cannot wait for the cycle barrier, so with the threads running
+	   a cycle may stand on an entry cleared here: the owner has to take
+	   its functions off first (hal_del_functs_by_comp, as the launcher's
+	   unload does).  Say so loudly when it did not. */
+	if (hal_data->threads_running > 0)
+	    rtapi_print_msg(RTAPI_MSG_ERR,
+		"HAL: function '%s' freed while still on a running thread: its owner exits without removing it first\n",
+		funct->name);
 	/* start at root of thread list */
 	next_thread = hal_data->thread_list_ptr;
 	/* run through thread list */

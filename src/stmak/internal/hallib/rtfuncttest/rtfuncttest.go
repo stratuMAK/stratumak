@@ -34,9 +34,10 @@ static long get_calls(rtft_scene_t *s) { return s->calls; }
 static long get_last_period(rtft_scene_t *s) { return s->last_period; }
 
 static size_t gate_size(void) { return sizeof(rtft_gate_t); }
-static void gate_hold(rtft_gate_t *g, int hold) { g->hold = hold; }
-static long gate_entered(rtft_gate_t *g) { return g->entered; }
-static long gate_passed(rtft_gate_t *g) { return g->passed; }
+static void gate_hold(rtft_gate_t *g, int hold) { __atomic_store_n(&g->hold, hold, __ATOMIC_SEQ_CST); }
+static long gate_entered(rtft_gate_t *g) { return __atomic_load_n(&g->entered, __ATOMIC_SEQ_CST); }
+static long gate_passed(rtft_gate_t *g) { return __atomic_load_n(&g->passed, __ATOMIC_SEQ_CST); }
+static long gate_holding(rtft_gate_t *g) { return __atomic_load_n(&g->holding, __ATOMIC_SEQ_CST); }
 */
 import "C"
 
@@ -154,9 +155,12 @@ func (g Gate) Hold(hold bool) {
 	C.gate_hold((*C.rtft_gate_t)(g.p), C.int(h))
 }
 
-// Entered is how many calls have started, Passed how many have run to the end.
+// Entered is how many calls have started, Passed how many have run to the
+// end, Holding the number of the call held at the closed gate (0: none yet;
+// it stays set after the release).
 func (g Gate) Entered() int64 { return int64(C.gate_entered((*C.rtft_gate_t)(g.p))) }
 func (g Gate) Passed() int64  { return int64(C.gate_passed((*C.rtft_gate_t)(g.p))) }
+func (g Gate) Holding() int64 { return int64(C.gate_holding((*C.rtft_gate_t)(g.p))) }
 
 // Free releases the block; only past the cycle barrier.
 func (g Gate) Free() { hal.RTFree(g.p) }

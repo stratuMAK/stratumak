@@ -150,9 +150,12 @@ func (l *Launcher) doCleanup() {
 				if err := halExec.ExecuteShutdown(); err != nil {
 					l.logger.Debug("HAL shutdown script returned error", "error", err)
 				}
-				// The script may have started the threads again ("start"):
-				// they are stopped, past the barrier, before anything is
-				// freed below.
+				// The script may have started the threads again ("start"),
+				// and locked HAL again: they are stopped, past the barrier,
+				// before anything is freed below.
+				if err := halcmd.SetLock(0); err != nil {
+					l.logger.Error("clearing the HAL lock after the shutdown script failed", "error", err)
+				}
 				if err := halcmd.StopThreads(); err != nil {
 					l.logger.Error("hal stop threads after the shutdown script failed", "error", err)
 				}

@@ -157,8 +157,10 @@ func (l *Launcher) unloadCModule(name string) error {
 	if compID := l.halCompID(name); compID > 0 {
 		if _, err := halcmd.DelFunctsByComp(compID); err != nil {
 			// Its functions may still run: it is not destroyed (its memory
-			// is leaked), and it leaves the list, so shutdown does not stop
-			// it a second time.
+			// is leaked), it leaves the list, so shutdown does not stop it
+			// a second time, and its APIs go, so no request reaches a
+			// stopped module.
+			unregisterModuleAPIs(name)
 			l.logger.Error("unload: removing the functions failed, the module is stopped but not destroyed", "module", name, "error", err)
 			l.cModules = append(l.cModules[:idx], l.cModules[idx+1:]...)
 			return err
@@ -237,8 +239,10 @@ func (l *Launcher) unloadGoModule(name string) error {
 	if compID := l.halCompID(name); compID > 0 {
 		if _, err := halcmd.DelFunctsByComp(compID); err != nil {
 			// Its functions may still run: it is not destroyed (its memory
-			// is leaked), and it leaves the list, so shutdown does not stop
-			// it a second time.
+			// is leaked), it leaves the list, so shutdown does not stop it
+			// a second time, and its APIs go, so no request reaches a
+			// stopped module.
+			unregisterModuleAPIs(name)
 			l.logger.Error("unload: removing the functions failed, the module is stopped but not destroyed", "module", name, "error", err)
 			l.goModules = append(l.goModules[:idx], l.goModules[idx+1:]...)
 			return err

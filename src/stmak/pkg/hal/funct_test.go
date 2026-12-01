@@ -316,19 +316,21 @@ func gateThread(t *testing.T, gate rtfuncttest.Gate, name string, freed *bool) *
 	return comp
 }
 
-// holdInside closes the gate and waits until a call is held inside it; it
-// returns the calls passed so far.
+// holdInside closes the gate and waits until a call is held inside it (the
+// function says which: it saw the gate closed); it returns that call's
+// number. Passed reaches it only once the call has run to its end.
 func holdInside(t *testing.T, gate rtfuncttest.Gate) int64 {
 	t.Helper()
 	gate.Hold(true)
 	deadline := time.Now().Add(60 * time.Second) // a hang guard
-	for gate.Entered() == gate.Passed() && time.Now().Before(deadline) {
+	for gate.Holding() == 0 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
-	if gate.Entered() == gate.Passed() {
-		t.Fatal("the gate function never ran")
+	held := gate.Holding()
+	if held == 0 {
+		t.Fatal("no call of the gate function was held")
 	}
-	return gate.Passed()
+	return held
 }
 
 // releaseAfterEntering opens the gate once a goroutine is inside fn, and
@@ -365,8 +367,8 @@ func TestCycleBarrierWaitsForALateThread(t *testing.T) {
 	if err != nil {
 		t.Fatalf("WaitCycleAdvance: %v", err)
 	}
-	if passed == held {
-		t.Errorf("the barrier returned while the held call was still in its cycle (passed %d)", passed)
+	if passed < held {
+		t.Errorf("the barrier returned while call %d was still held in its cycle (passed %d)", held, passed)
 	}
 
 	if _, err := halcmd.DelFunctsByComp(comp.ID()); err != nil {
@@ -396,8 +398,8 @@ func TestDelFunctsWhileACycleStandsOnIt(t *testing.T) {
 	if err != nil || removed != 1 {
 		t.Fatalf("DelFunctsByComp: removed %d, %v; want 1", removed, err)
 	}
-	if passed == held {
-		t.Fatalf("the removal returned while the held call was still in its cycle (passed %d)", passed)
+	if passed < held {
+		t.Fatalf("the removal returned while call %d was still held in its cycle (passed %d)", held, passed)
 	}
 	gate.Free()
 	freed = true

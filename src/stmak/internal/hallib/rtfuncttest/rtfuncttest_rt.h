@@ -75,11 +75,13 @@ extern const stmak_hal_funct_t rtft_check_fp;
 // function that overruns on a loaded host holds it: the cycle barrier's test
 // keeps a thread busy for longer than any bound the barrier could have, and
 // the barrier has to wait it out. `entered` and `passed` count the calls that
-// started and the ones that ran to the end (same reasoning on plain volatile
-// as for the scene's counters above).
+// started and the ones that ran to the end, `holding` is the number of the
+// call that saw the gate closed and is held (0: none yet). All of them are
+// sequentially consistent atomics: the test's verdict is which call has
+// finished when, so no store may pass a load here.
 typedef struct {
-    volatile int  hold;
-    volatile long entered, passed;
+    int  hold;
+    long entered, passed, holding;
 } rtft_gate_t;
 
 void rtft_gate(void *arg, long period) STMAK_NONBLOCKING;
