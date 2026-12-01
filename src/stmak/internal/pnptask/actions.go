@@ -39,7 +39,7 @@ const (
 // an empty position.
 func (c *control) closeAndCheck(pk int) (gripResult, error) {
 	c.m.pins.pickers[pk].close.Set(true)
-	if err := c.dwell(c.m.pins.pickSettleTime.Get()); err != nil {
+	if err := c.awaitGrip(pk, settleTime(c.m.pins.pickSettleTime.Get()), nil, 0, ""); err != nil {
 		return gripEmpty, err
 	}
 	if c.in.pickerOpened[pk] {
@@ -57,7 +57,7 @@ func (c *control) closeAndCheck(pk int) (gripResult, error) {
 // cannot lift away from a part it did not let go of.
 func (c *control) openAndCheck(pk int) error {
 	c.m.pins.pickers[pk].close.Set(false)
-	if err := c.dwell(c.m.pins.pickSettleTime.Get()); err != nil {
+	if err := c.awaitGrip(pk, settleTime(c.m.pins.pickSettleTime.Get()), nil, 0, ""); err != nil {
 		return err
 	}
 	if !c.in.pickerOpened[pk] {
@@ -76,8 +76,8 @@ func (c *control) openAndCheck(pk int) error {
 // id would send the operator to inspect the wrong station.
 func (c *control) waitPickerOpen(pk int) error {
 	c.m.pins.pickers[pk].close.Set(false)
-	return c.waitUntil(errPickerOpenFail, settleTimeout(c.m.pins.pickSettleTime.Get()),
-		fmt.Sprintf("picker %d to open", pk), func() bool { return c.in.pickerOpened[pk] })
+	return c.awaitGrip(pk, settleTimeout(c.m.pins.pickSettleTime.Get()),
+		func() bool { return c.in.pickerOpened[pk] }, errPickerOpenFail, fmt.Sprintf("picker %d to open", pk))
 }
 
 // openForPick makes sure a picker the engine counts free really is open before
