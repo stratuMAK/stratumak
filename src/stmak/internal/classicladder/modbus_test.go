@@ -216,16 +216,7 @@ func TestModbusTCP_ReadWriteCoils(t *testing.T) {
 	m := newTestModule(t)
 
 	// Start slave on random port
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := ln.Addr().(*net.TCPAddr).Port
-	_ = ln.Close()
-
-	m.modbusSlave.start(port)
-	defer m.modbusSlave.stop()
-	time.Sleep(10 * time.Millisecond)
+	port := startSlave(t, m.modbusSlave)
 
 	// Connect as a Modbus TCP client and write a coil
 	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), time.Second)
@@ -281,16 +272,7 @@ func TestModbusTCP_ReadWriteCoils(t *testing.T) {
 func TestModbusTCP_ReadWriteRegisters(t *testing.T) {
 	m := newTestModule(t)
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := ln.Addr().(*net.TCPAddr).Port
-	_ = ln.Close()
-
-	m.modbusSlave.start(port)
-	defer m.modbusSlave.stop()
-	time.Sleep(10 * time.Millisecond)
+	port := startSlave(t, m.modbusSlave)
 
 	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), time.Second)
 	if err != nil {
@@ -346,16 +328,7 @@ func TestModbusTCP_ReadWriteRegisters(t *testing.T) {
 func TestModbusTCP_WriteMultipleCoils(t *testing.T) {
 	m := newTestModule(t)
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := ln.Addr().(*net.TCPAddr).Port
-	_ = ln.Close()
-
-	m.modbusSlave.start(port)
-	defer m.modbusSlave.stop()
-	time.Sleep(10 * time.Millisecond)
+	port := startSlave(t, m.modbusSlave)
 
 	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), time.Second)
 	if err != nil {
@@ -414,4 +387,19 @@ func buildMBAPRequest(transID uint16, pdu []byte) []byte {
 	buf[6] = 1                                              // unit ID
 	copy(buf[7:], pdu)
 	return buf
+}
+
+// startSlave starts the slave on a port the kernel picks and returns it. start
+// binds before it returns, so a client can connect at once; binding port 0
+// leaves no window in which another process could take a port picked for it.
+func startSlave(t *testing.T, s *modbusSlave) int {
+	t.Helper()
+	s.start(0)
+	t.Cleanup(s.stop)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.listener == nil {
+		t.Fatal("modbus slave did not start")
+	}
+	return s.listener.Addr().(*net.TCPAddr).Port
 }

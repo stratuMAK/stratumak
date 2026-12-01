@@ -59,14 +59,19 @@ func TestNewPlanners(t *testing.T) {
 }
 
 // TestPlanWithinD13Budget: D13 lets a job's route planning add at most 100 ms
-// to its cycle. The planner's cost is judged by the fastest of several runs of
-// each plan between configured stations: a planner that is really too slow is
-// slow every time, while a preemption on a shared, non-realtime runner
-// stretches single runs and is never what the minimum measures. The plan-time
-// pin reports a single wall-clock run and so cannot carry this verdict.
+// to its cycle. Each plan between configured stations is judged by the CPU
+// time it takes (cpuTime): a planner that is really too slow needs that CPU
+// every time, while a shared, non-realtime runner only makes it wait for a
+// CPU, which is not counted. The fastest of a few runs is taken, so a cold
+// cache on the first is not the verdict. The race detector slows the code
+// itself, so the budget is not judged under it. The plan-time pin reports a
+// single wall-clock run and so cannot carry this verdict.
 func TestPlanWithinD13Budget(t *testing.T) {
+	if raceBuild {
+		t.Skip("latency budget: not judged in a -race build")
+	}
 	const budget = 100 * time.Millisecond
-	const runs = 20
+	const runs = 5
 
 	setupPaths(t)
 	cfg := mustLoad(t, trajSection+pnptaskSection+stationSections)
@@ -91,11 +96,11 @@ func TestPlanWithinD13Budget(t *testing.T) {
 				}
 				fastest := time.Duration(math.MaxInt64)
 				for r := 0; r < runs; r++ {
-					start := time.Now()
-					if _, err := pl.Plan(from, to); err != nil {
+					var err error
+					fastest = min(fastest, cpuTime(func() { _, err = pl.Plan(from, to) }))
+					if err != nil {
 						t.Fatalf("planner %d: Plan %v -> %v: %v", i, from, to, err)
 					}
-					fastest = min(fastest, time.Since(start))
 				}
 				if fastest >= budget {
 					t.Errorf("planner %d: Plan %v -> %v takes %v at best, over D13's %v",

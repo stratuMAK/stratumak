@@ -218,7 +218,7 @@ func TestExportFunctOnThread(t *testing.T) {
 
 	// Wait for the function to have actually run rather than assuming a sleep
 	// is long enough: an under-loaded CI box and a busy one disagree wildly.
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(60 * time.Second) // a hang guard
 	for scene.Calls() == 0 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -240,20 +240,40 @@ func TestExportFunctOnThread(t *testing.T) {
 	if removed != 1 {
 		t.Errorf("DelFunctsByComp removed %d functions, want 1", removed)
 	}
-	if err := halcmd.WaitCycleAdvance(); err != nil {
-		t.Fatalf("WaitCycleAdvance: %v", err)
-	}
+	waitCycleAdvance(t)
 
 	// Past the barrier the function is off every thread. Prove it before
-	// freeing: the counter must not move again, however long the threads run.
+	// freeing: the counter must not move again while the threads run three
+	// more full cycles, each of which would call a function still on them.
 	// (Checked while the block is still allocated — reading it after the free
 	// to detect a missed removal is itself the use-after-free.)
 	settled := scene.Calls()
-	time.Sleep(50 * time.Millisecond)
+	for i := 0; i < 3; i++ {
+		waitCycleAdvance(t)
+	}
 	if now := scene.Calls(); now != settled {
 		t.Fatalf("cyclic function still running after DelFunctsByComp + WaitCycleAdvance: %d -> %d calls", settled, now)
 	}
 
 	// Only now may the block the function was walking be released.
 	scene.Free()
+}
+
+// waitCycleAdvance waits until every thread has completed a full cycle that
+// started after the call. halcmd.WaitCycleAdvance gives up after a bound of
+// its own (two periods, 100 ms at least); on a loaded host a thread can take
+// longer, and its timeout only means "not yet" -- so it is asked again, under
+// a hang guard.
+func waitCycleAdvance(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		err := halcmd.WaitCycleAdvance()
+		if err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("WaitCycleAdvance: %v", err)
+		}
+	}
 }

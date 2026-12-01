@@ -8,7 +8,6 @@ which has its own pin, is left alone.
 """
 
 import subprocess
-import time
 import urllib.error
 
 import gmi
@@ -62,7 +61,10 @@ def state_is(states, desc):
 
 
 def state_stays(state, desc):
-    time.sleep(0.3 * stmak_test.scale())
+    """The refused command did not change the task state. A refusal is the
+    409 answer to the request, and a state command the task had taken would
+    have changed the state before its answer (SetState waits for the
+    machine), so the state now is final."""
     s.poll()
     if s.task_state != state:
         stmak_test.fail("%s (task_state=%d, want %d)"

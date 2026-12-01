@@ -102,7 +102,7 @@ func TestMDI_MultiLevelSubContinuation(t *testing.T) {
 	if err := task.MDI("o<probe> call"); err != nil {
 		t.Fatalf("MDI: %v", err)
 	}
-	waitIdle(t, task, 5*time.Second)
+	waitIdle(t, task)
 
 	// The continuation must have re-driven the interpreter twice (once per
 	// queue-buster after the opening ExecuteString) until the call level hit 0.

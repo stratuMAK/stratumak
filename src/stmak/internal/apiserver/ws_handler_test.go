@@ -5,10 +5,10 @@ package apiserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -42,7 +42,7 @@ func TestWatchSubscribeReceivesUpdates(t *testing.T) {
 	defer srv.Close()
 
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testHang)
 	defer cancel()
 
 	conn, _, err := websocket.Dial(ctx, wsURL, nil)
@@ -105,11 +105,15 @@ func TestWatchSubscribeReceivesUpdates(t *testing.T) {
 func TestWatchKeepaliveClosesDeadPeer(t *testing.T) {
 	handler := NewWatchHandler(NewWatchRegistry())
 	handler.pingInterval, handler.pingTimeout = 30*time.Millisecond, 50*time.Millisecond
+	// The connection slot is held for exactly as long as the server serves
+	// the connection: its release is the server's close, seen from the
+	// server side.
+	handler.wsLimit = newWSLimiter(4)
 	srv := httptest.NewServer(handler)
 	defer srv.Close()
 
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testHang)
 	defer cancel()
 
 	conn, _, err := websocket.Dial(ctx, wsURL, nil)
@@ -118,14 +122,17 @@ func TestWatchKeepaliveClosesDeadPeer(t *testing.T) {
 	}
 	defer func() { _ = conn.CloseNow() }()
 
-	// Do not Read. Wait past interval+timeout, then the server must have
-	// closed the connection: our first Read fails immediately instead of
-	// blocking until the test context expires.
-	time.Sleep(200 * time.Millisecond)
-	readCtx, readCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	// Do not Read: a Read would answer the pings. The server has to close the
+	// connection on its own (its slot is released), and then our first Read
+	// finds it closed -- not a read that runs into its own deadline, which
+	// would fail as well and prove nothing.
+	waitFor(t, "the server to take the connection", func() bool { return handler.wsLimit.count() == 1 })
+	waitFor(t, "the server to close the unresponsive peer", func() bool { return handler.wsLimit.count() == 0 })
+	readCtx, readCancel := context.WithTimeout(context.Background(), testHang)
 	defer readCancel()
-	if _, _, err := conn.Read(readCtx); err == nil {
-		t.Fatal("server kept an unresponsive peer open; keepalive did not close it")
+	_, _, err = conn.Read(readCtx)
+	if err == nil || errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("read after the server's close = %v, want the closed connection", err)
 	}
 }
 
@@ -149,12 +156,15 @@ func TestWatchKeepaliveKeepsLivePeer(t *testing.T) {
 		}},
 	})
 	handler := NewWatchHandler(reg)
-	handler.pingInterval, handler.pingTimeout = 20*time.Millisecond, 50*time.Millisecond
+	// Pings every 20 ms; the timeout is generous, since a live peer on a
+	// loaded host answers late but answers -- detecting a short timeout is
+	// TestWatchKeepaliveClosesDeadPeer's job.
+	handler.pingInterval, handler.pingTimeout = 20*time.Millisecond, testHang
 	srv := httptest.NewServer(handler)
 	defer srv.Close()
 
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testHang)
 	defer cancel()
 
 	conn, _, err := websocket.Dial(ctx, wsURL, nil)
@@ -171,18 +181,14 @@ func TestWatchKeepaliveKeepsLivePeer(t *testing.T) {
 		t.Fatalf("write subscribe: %v", err)
 	}
 
-	// Read updates across ~10 ping intervals; pongs are answered inside Read,
-	// so the connection must stay up the whole time.
-	deadline := time.Now().Add(250 * time.Millisecond)
-	reads := 0
-	for time.Now().Before(deadline) {
+	// 25 updates: the push loop's ticker cannot fire faster than its 20 ms,
+	// so they span at least ~480 ms -- some twenty ping intervals, however the
+	// host schedules. Pongs are answered inside Read, so the connection must
+	// stay up the whole time.
+	for reads := 0; reads < 25; reads++ {
 		if _, _, err := conn.Read(ctx); err != nil {
 			t.Fatalf("connection died after %d reads despite a live reader: %v", reads, err)
 		}
-		reads++
-	}
-	if reads == 0 {
-		t.Fatal("no updates received")
 	}
 }
 
@@ -213,7 +219,7 @@ func TestWatchCommandCall(t *testing.T) {
 	defer srv.Close()
 
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testHang)
 	defer cancel()
 
 	conn, _, err := websocket.Dial(ctx, wsURL, nil)
@@ -288,6 +294,7 @@ func TestWatchCommandCall(t *testing.T) {
 
 // TestWatchUnsubscribe verifies that unsubscribing stops updates.
 func TestWatchUnsubscribe(t *testing.T) {
+	waitNoPushLoops(t)
 	reg := NewWatchRegistry()
 	reg.Register(&WatchAPI{
 		APIName:  "test",
@@ -308,7 +315,7 @@ func TestWatchUnsubscribe(t *testing.T) {
 	defer srv.Close()
 
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testHang)
 	defer cancel()
 
 	conn, _, err := websocket.Dial(ctx, wsURL, nil)
@@ -337,14 +344,10 @@ func TestWatchUnsubscribe(t *testing.T) {
 		t.Fatalf("write unsubscribe: %v", err)
 	}
 
-	// Wait a bit, then try to read — should timeout (no more updates)
-	readCtx, readCancel := context.WithTimeout(ctx, 200*time.Millisecond)
-	defer readCancel()
-
-	_, _, err = conn.Read(readCtx)
-	if err == nil {
-		t.Fatalf("expected read to timeout after unsubscribe, but got data")
-	}
+	// The subscription's push loop ends: nothing is left that could send
+	// another update. (One already written when the unsubscribe arrived may
+	// still be on its way; that is not what unsubscribing promises.)
+	waitFor(t, "the unsubscribed push loop to end", func() bool { return pushLoops() == 0 })
 }
 
 // TestWatchServerIntegration verifies the watch endpoint works on a full Server.
@@ -374,7 +377,7 @@ func TestWatchServerIntegration(t *testing.T) {
 
 	// Connect to the watch endpoint
 	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/v1/watch"
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testHang)
 	defer cancel()
 
 	conn, _, err := websocket.Dial(ctx, wsURL, nil)
@@ -438,7 +441,7 @@ func TestWatchConcurrentSubscriptions(t *testing.T) {
 	defer srv.Close()
 
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testHang)
 	defer cancel()
 
 	conn, _, err := websocket.Dial(ctx, wsURL, nil)
@@ -456,32 +459,21 @@ func TestWatchConcurrentSubscriptions(t *testing.T) {
 		}
 	}
 
-	// Collect updates for 800ms
-	var mu sync.Mutex
+	// Both subscriptions deliver on the one connection: read until each has
+	// (the context is a hang guard, not a collection window).
 	counts := map[string]int{}
-
-	readCtx, readCancel := context.WithTimeout(ctx, 800*time.Millisecond)
+	readCtx, readCancel := context.WithTimeout(ctx, testHang)
 	defer readCancel()
-
-	for {
+	for counts["fast"] < 2 || counts["slow"] < 1 {
 		_, data, err := conn.Read(readCtx)
 		if err != nil {
-			break
+			t.Fatalf("read with fast=%d slow=%d updates so far: %v", counts["fast"], counts["slow"], err)
 		}
 		var update wsUpdate
 		if err := json.Unmarshal(data, &update); err != nil {
 			t.Fatalf("unmarshal update: %v", err)
 		}
-		mu.Lock()
 		counts[update.Func]++
-		mu.Unlock()
-	}
-
-	if counts["fast"] < 2 {
-		t.Fatalf("expected at least 2 fast updates, got %d", counts["fast"])
-	}
-	if counts["slow"] < 1 {
-		t.Fatalf("expected at least 1 slow update, got %d", counts["slow"])
 	}
 	t.Logf("received: fast=%d slow=%d", counts["fast"], counts["slow"])
 }
@@ -536,7 +528,7 @@ func TestWatchResubscribeNoStaleSnapshot(t *testing.T) {
 	defer srv.Close()
 
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testHang)
 	defer cancel()
 
 	conn, _, err := websocket.Dial(ctx, wsURL, nil)
@@ -557,20 +549,26 @@ func TestWatchResubscribeNoStaleSnapshot(t *testing.T) {
 		}
 	}
 
-	// Drain all updates until the stream goes quiet. The LAST snapshot that
-	// arrives must be the newest generation — a stale one arriving last would
-	// clobber the UI.
-	lastGen := -1
-	for {
-		readCtx, readCancel := context.WithTimeout(ctx, 400*time.Millisecond)
-		_, data, err := conn.Read(readCtx)
-		readCancel()
+	// The LAST snapshot that arrives must be the newest generation — a stale
+	// one arriving last would clobber the UI. The end of the stream is made,
+	// not waited for: once the newest has come, unregistering the instance
+	// joins every push loop, superseded ones included, and the error the
+	// server answers a subscribe for the gone instance with is written after
+	// anything they wrote.
+	lastGen, marked := -1, false
+	read := func() {
+		t.Helper()
+		_, data, err := conn.Read(ctx)
 		if err != nil {
-			break // no more updates
+			t.Fatalf("read: %v", err)
 		}
 		var update wsUpdate
 		if err := json.Unmarshal(data, &update); err != nil {
 			t.Fatalf("unmarshal update: %v", err)
+		}
+		if update.Type == "error" {
+			marked = true
+			return
 		}
 		var payload struct {
 			Gen int `json:"gen"`
@@ -579,6 +577,17 @@ func TestWatchResubscribeNoStaleSnapshot(t *testing.T) {
 			t.Fatalf("unmarshal payload: %v", err)
 		}
 		lastGen = payload.Gen
+	}
+	for lastGen != generations {
+		read()
+	}
+	reg.UnregisterByInstance("default")
+	marker, _ := json.Marshal(wsSubscribe{Action: "subscribe", API: "test", Instance: "default", Func: "items"})
+	if err := conn.Write(ctx, websocket.MessageText, marker); err != nil {
+		t.Fatalf("write marker subscribe: %v", err)
+	}
+	for !marked {
+		read()
 	}
 
 	if lastGen != generations {
@@ -596,7 +605,7 @@ func TestWatchOriginCheck(t *testing.T) {
 	reg.Register(&WatchAPI{APIName: "test", Instance: "default"})
 
 	dialCrossOrigin := func(url string) error {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), testHang)
 		defer cancel()
 		conn, _, err := websocket.Dial(ctx, url, &websocket.DialOptions{
 			HTTPHeader: map[string][]string{"Origin": {"http://evil.example"}},
@@ -657,7 +666,13 @@ func TestWatchRegistryUnregisterByInstance(t *testing.T) {
 // the caller's next step is destroying that module. When
 // UnregisterByInstance returns, every loop must have exited.
 func TestWatchUnregisterByInstanceDrainsRunningLoops(t *testing.T) {
+	waitNoPushLoops(t)
 	var calls int32
+	// inside counts the callbacks running; returned is set the moment
+	// UnregisterByInstance has returned, and late counts the callbacks that
+	// started after that.
+	var inside, late int32
+	var returned atomic.Bool
 
 	reg := NewWatchRegistry()
 	reg.Register(&WatchAPI{
@@ -667,6 +682,11 @@ func TestWatchUnregisterByInstanceDrainsRunningLoops(t *testing.T) {
 			Name:        "watch_state",
 			DefaultRate: 10 * time.Millisecond,
 			Watch: func() (json.RawMessage, error) {
+				atomic.AddInt32(&inside, 1)
+				defer atomic.AddInt32(&inside, -1)
+				if returned.Load() {
+					atomic.AddInt32(&late, 1)
+				}
 				v := atomic.AddInt32(&calls, 1)
 				return json.Marshal(map[string]int32{"v": v})
 			},
@@ -678,7 +698,7 @@ func TestWatchUnregisterByInstanceDrainsRunningLoops(t *testing.T) {
 	defer srv.Close()
 
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testHang)
 	defer cancel()
 	conn, _, err := websocket.Dial(ctx, wsURL, nil)
 	if err != nil {
@@ -694,24 +714,25 @@ func TestWatchUnregisterByInstanceDrainsRunningLoops(t *testing.T) {
 	}
 
 	// Wait until the loop demonstrably runs.
-	deadline := time.Now().Add(2 * time.Second)
-	for atomic.LoadInt32(&calls) == 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("push loop never called the watch")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	waitFor(t, "the push loop to call the watch", func() bool { return atomic.LoadInt32(&calls) > 0 })
 
-	if n := reg.UnregisterByInstance("cl"); n != 1 {
+	n := reg.UnregisterByInstance("cl")
+	returned.Store(true)
+	running := atomic.LoadInt32(&inside)
+	if n != 1 {
 		t.Fatalf("unregistered %d APIs, want 1", n)
 	}
 
 	// From the moment UnregisterByInstance returned, the callback must be
-	// dead: no further calls may land, ever — the module behind it is gone.
-	after := atomic.LoadInt32(&calls)
-	time.Sleep(100 * time.Millisecond)
-	if got := atomic.LoadInt32(&calls); got != after {
-		t.Errorf("watch called %d more times after UnregisterByInstance returned", got-after)
+	// dead: none still running, and none starting later -- the module behind
+	// it is gone. Once the loop goroutine has ended no call can come any more,
+	// so the count of late calls is final then.
+	if running != 0 {
+		t.Errorf("%d watch callbacks still running when UnregisterByInstance returned", running)
+	}
+	waitFor(t, "the push loop to end", func() bool { return pushLoops() == 0 })
+	if l := atomic.LoadInt32(&late); l != 0 {
+		t.Errorf("watch called %d times after UnregisterByInstance returned", l)
 	}
 }
 
@@ -773,7 +794,7 @@ func TestWatchEventsSendsIdenticalBatches(t *testing.T) {
 			},
 		}},
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testHang)
 	defer cancel()
 	conn := subscribeEcho(t, ctx, reg, "get_events")
 	for i := 0; i < 3; i++ {
@@ -806,7 +827,7 @@ func TestWatchStateSuppressesUnchanged(t *testing.T) {
 			},
 		}},
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testHang)
 	defer cancel()
 	conn := subscribeEcho(t, ctx, reg, "get_state")
 	for i, want := range []string{`{"v":1}`, `{"v":2}`} {

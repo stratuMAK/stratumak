@@ -48,7 +48,9 @@ func TestConnectionCapRejects(t *testing.T) {
 		t.Fatalf("dial 3: %v", err)
 	}
 	defer func() { _ = c3.Close() }()
-	_ = c3.SetReadDeadline(time.Now().Add(2 * time.Second))
+	// The deadline is a hang guard: the server's close is what has to end
+	// the read, and on a loaded host it comes late, not never.
+	_ = c3.SetReadDeadline(time.Now().Add(60 * time.Second))
 	buf := make([]byte, 1)
 	if _, err := c3.Read(buf); err == nil {
 		t.Fatal("third connection returned data; expected it to be refused (closed)")
@@ -67,7 +69,7 @@ func TestConnectionCapRejects(t *testing.T) {
 
 func waitConns(t *testing.T, s *Server, want int) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(60 * time.Second) // a hang guard
 	for time.Now().Before(deadline) {
 		s.connsMu.Lock()
 		n := len(s.conns)
@@ -103,7 +105,7 @@ func TestStopJoinsWithIdleConnection(t *testing.T) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(60 * time.Second): // a hang guard
 		t.Fatal("Stop() did not return; true join blocked on an idle connection")
 	}
 

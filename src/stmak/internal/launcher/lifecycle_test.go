@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -59,6 +60,51 @@ func (m *countingModule) counts() (starts, stops, destroys int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.starts, m.stops, m.destroys
+}
+
+// testHang bounds a wait for something another goroutine is supposed to do.
+// A hang guard, not part of any verdict: a passing case spends none of it.
+const testHang = 60 * time.Second
+
+// waitParked waits until a goroutine whose innermost frame outside the
+// runtime is fn is blocked in a select: a point it cannot leave on its own.
+func waitParked(t *testing.T, fn, what string) {
+	t.Helper()
+	deadline := time.Now().Add(testHang)
+	for !parkedInSelect(fn) {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func parkedInSelect(fn string) bool {
+	buf := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			buf = buf[:n]
+			break
+		}
+		buf = make([]byte, 2*len(buf))
+	}
+	for _, g := range strings.Split(string(buf), "\n\n") {
+		lines := strings.Split(g, "\n")
+		if !strings.Contains(lines[0], "[select") {
+			continue
+		}
+		for i := 1; i < len(lines); i += 2 {
+			if strings.HasPrefix(lines[i], "runtime.") {
+				continue
+			}
+			if strings.Contains(lines[i], fn) {
+				return true
+			}
+			break
+		}
+	}
+	return false
 }
 
 func testLauncher() *Launcher {
@@ -129,18 +175,21 @@ func TestWatchSignals_ExitsOnShutdown(t *testing.T) {
 	l := testLauncher()
 	done := l.watchSignals()
 
+	// The watcher waits in its select for a signal or the shutdown, and
+	// nothing else can wake it: parked there, it has not exited early.
+	waitParked(t, "watchSignals.func1", "the signal watcher to wait")
 	select {
 	case <-done:
 		t.Fatal("watcher exited before shutdown was signalled")
-	case <-time.After(20 * time.Millisecond):
+	default:
 	}
 
 	l.shutdown()
 
 	select {
 	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("watcher still running 2s after shutdown — signal registration leaked")
+	case <-time.After(testHang):
+		t.Fatal("watcher still running after shutdown — signal registration leaked")
 	}
 }
 
@@ -155,7 +204,7 @@ func TestDoCleanup_ReleasesSignalWatcher(t *testing.T) {
 
 	select {
 	case <-done:
-	case <-time.After(2 * time.Second):
+	case <-time.After(testHang):
 		t.Fatal("watcher still running after doCleanup")
 	}
 }
@@ -346,7 +395,7 @@ func serveTestAPIServer(t *testing.T) *Launcher {
 	addr := l.apiListenerRef().Addr().String()
 	l.startAPIServer()
 
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(testHang)
 	for {
 		conn, err := net.DialTimeout("tcp", addr, time.Second)
 		if err == nil {
@@ -381,14 +430,10 @@ func TestStopAPIServer_CleanStopIsNotFatal(t *testing.T) {
 	l.shutdown() // doCleanup's first act, before it touches the server
 	l.stopAPIServer()
 
-	// A negative, so give the serve goroutine room to get it wrong: it reacts
-	// the instant the listener closes, well inside this window.
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		if err := l.fatal(); err != nil {
-			t.Fatalf("clean stop recorded a fatal error: %v", err)
-		}
-		time.Sleep(10 * time.Millisecond)
+	// stopAPIServer joins the serve goroutine, so its verdict on the stop is
+	// in: nothing can record a fatal error after this.
+	if err := l.fatal(); err != nil {
+		t.Fatalf("clean stop recorded a fatal error: %v", err)
 	}
 }
 
@@ -409,7 +454,7 @@ func TestServeAPIServer_UnexpectedStopIsFatal(t *testing.T) {
 
 	select {
 	case <-l.shutdownCh:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testHang):
 		t.Fatal("a dead REST server did not trigger the ordered shutdown")
 	}
 	if err := l.fatal(); err == nil {

@@ -5,6 +5,7 @@ package task
 import (
 	"log/slog"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,9 +17,11 @@ import (
 type orientStatus struct {
 	mockStatus
 	orientState int32
+	reads       atomic.Int32 // GetStatus calls
 }
 
 func (s *orientStatus) GetStatus() (motstat.MotionStatus, error) {
+	s.reads.Add(1)
 	var ms motstat.MotionStatus
 	ms.Spindles[0].OrientState = s.orientState
 	return ms, nil
@@ -33,6 +36,9 @@ func newOrientTask(t *testing.T, orientState int32) *Task {
 	return task
 }
 
+// orientStatusOf is the fake status newOrientTask installed.
+func orientStatusOf(task *Task) *orientStatus { return task.status.(*orientStatus) }
+
 // A spindle stuck IN_PROGRESS must fault the wait once the M19 timeout elapses,
 // not hang the run forever. Regression guard for the dropped orient timeout.
 func TestWaitSpindleOriented_Timeout(t *testing.T) {
@@ -46,8 +52,15 @@ func TestWaitSpindleOriented_Timeout(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected a timeout error from a stuck orient, got nil (would hang the run)")
 	}
-	if elapsed > 500*time.Millisecond {
-		t.Errorf("orient wait returned after %v — timeout not enforced promptly", elapsed)
+	// The timeout is wall time. A load can only lengthen the wait, so the
+	// lower bound is exact; the upper one is an order of magnitude, there to
+	// catch a unit error (seconds taken as milliseconds is 1000x), not to
+	// time the wake-up.
+	if elapsed < 30*time.Millisecond {
+		t.Errorf("orient wait gave up after %v, before its 30 ms timeout", elapsed)
+	}
+	if elapsed > 10*time.Second {
+		t.Errorf("orient wait returned after %v for a 30 ms timeout: the timeout is not in seconds", elapsed)
 	}
 	// The helper must NOT commit the terminal fault state itself: seqFaultExit
 	// in the sequencer owns that, atomically with the mdiQueue flush (D3). A
@@ -86,17 +99,22 @@ func TestWaitSpindleOriented_ZeroTimeoutWaitsThenAborts(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- task.waitSpindleOriented(0) }()
 
-	// With no timeout it must still be waiting after a spell...
+	// With no timeout it must still be waiting after it has seen the orient
+	// in progress several times...
+	st := orientStatusOf(task)
+	if !waitForCond(func() bool { return st.reads.Load() >= 5 }) {
+		t.Fatal("the orient wait never read the status")
+	}
 	select {
 	case err := <-done:
 		t.Fatalf("expected indefinite wait with timeout=0, returned early: %v", err)
-	case <-time.After(30 * time.Millisecond):
+	default:
 	}
 	// ...and abort must end it.
 	close(task.seqAbort)
 	select {
 	case <-done:
-	case <-time.After(500 * time.Millisecond):
+	case <-time.After(condHang):
 		t.Fatal("abort did not end the indefinite orient wait")
 	}
 }

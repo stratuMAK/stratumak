@@ -8,7 +8,6 @@ program itself carries on, and stopping an MDI command stays available.
 """
 
 import subprocess
-import time
 import urllib.error
 
 import gmi
@@ -100,7 +99,9 @@ c.wait_complete()
 c.program_open("slow.ngc")
 refused("auto run", c.auto, AUTO_RUN)
 refused("auto step", c.auto, AUTO_STEP)
-time.sleep(0.3 * stmak_test.scale())
+# The 409 is the answer to the request: a run the task had accepted would
+# have left the interpreter idle before that answer (AutoRun sets READING
+# first), so the state now is final for these two.
 s.poll()
 if s.interp_state != INTERP_IDLE:
     stmak_test.fail("a refused run started the program")
@@ -111,7 +112,9 @@ print("ok: forced auto run")
 
 refused("auto pause", c.auto, AUTO_PAUSE)
 refused("abort of a running program", c.abort)
-time.sleep(0.3 * stmak_test.scale())
+# As above: a pause or an abort the task had taken would have changed the
+# interpreter state before the answer (an abort commits its end state
+# itself), so the state now is final.
 s.poll()
 if s.interp_state not in (INTERP_READING, INTERP_WAITING):
     stmak_test.fail("the program stopped after refused commands "

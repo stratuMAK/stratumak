@@ -27,3 +27,12 @@ net j0-homesw homesw.0.over => joint.0.home-sw-in joint.0.pos-lim-sw-in
 net estop-loop      iocontrol.user-enable-out iocontrol.emc-enable-in
 net tool-prep-loop  iocontrol.tool-prepare    iocontrol.tool-prepared
 net tool-change-loop iocontrol.tool-change    iocontrol.tool-changed
+
+# Test instrument: sj.cycles counts every other servo cycle (charge_pump
+# toggles once per cycle, updown counts its rising edges), so a window of the
+# test is servo cycles, not wall time.
+load charge_pump <sj.tick>
+load updown <sj.cycles>
+addf sj.tick   servo-thread
+addf sj.cycles servo-thread
+net sj-tick sj.tick.out => sj.cycles.countup

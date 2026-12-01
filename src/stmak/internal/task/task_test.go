@@ -592,20 +592,27 @@ func TestSetMode_EstopEndsCoordWait(t *testing.T) {
 	task := NewTask(mot, io, st, logger)
 	t.Cleanup(task.Shutdown)
 	task.SetPollInterval(time.Millisecond)
-	task.timing.coordSwitch.Store(int64(5 * time.Second))
+	// The wait must be the full timeout's worth away from ending on its own,
+	// so only motion going off can end it.
+	task.timing.coordSwitch.Store(int64(time.Hour))
 	task.SetIOStatusReader(io)
 	bringUp(t, task)
 
+	sent := mot.countCall("SetCoord")
+	done := make(chan struct{})
 	go func() {
-		time.Sleep(20 * time.Millisecond)
+		defer close(done)
+		// A re-sent SetCoord is the wait loop running: motion goes off while
+		// the wait is in progress, not before it started.
+		for mot.countCall("SetCoord") < sent+2 {
+			time.Sleep(time.Millisecond)
+		}
 		st.enabled.Store(0)
 	}()
-	start := time.Now()
-	if err := task.SetMode(int32(ModeMDI)); err != nil {
+	err := task.SetMode(int32(ModeMDI))
+	<-done
+	if err != nil {
 		t.Fatalf("SetMode(MDI) with motion going off = %v, want nil", err)
-	}
-	if time.Since(start) > 2*time.Second {
-		t.Fatal("motion going off did not end the coord wait")
 	}
 	if got := taskMode(task); got != ModeMDI {
 		t.Fatalf("task mode %s, want MDI (accepted while the machine is off)", got)

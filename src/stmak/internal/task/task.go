@@ -489,6 +489,10 @@ type Task struct {
 	// the cycle. Written and read only by the sequencer goroutine, and reset
 	// by StartSequencer; atomic for the tests that read it.
 	seqTapping atomic.Bool
+	// seqParks counts the times the sequencer has blocked on a pause
+	// (seqCheckPause): the point from which nothing behind the pause can run
+	// before the resume, which a test cannot see otherwise.
+	seqParks atomic.Uint32
 
 	// programInhibit mirrors the halui program.inhibit pin, sampled once per
 	// halui tick. Read by the AUTO guards, which run on command goroutines, so it is

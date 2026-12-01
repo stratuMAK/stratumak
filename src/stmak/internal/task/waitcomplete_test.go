@@ -73,17 +73,16 @@ func TestWaitComplete_SettlesNoMotionMDI(t *testing.T) {
 		t.Fatalf("MDI: %v", err)
 	}
 
-	done := make(chan error, 1)
-	go func() { done <- task.WaitComplete(5) }()
-
-	// While finishMDI is gated, the MDI is still in flight — WaitComplete
-	// returning here is exactly the touch-off bug.
-	select {
-	case err := <-done:
-		t.Fatalf("WaitComplete returned (err=%v) while the MDI was still in flight", err)
-	case <-time.After(100 * time.Millisecond):
+	// While finishMDI is gated, the MDI is still in flight: WaitComplete must
+	// time out. It looks at the state before it looks at the clock, so a
+	// short timeout still judges the in-flight state -- returning nil here is
+	// exactly the touch-off bug.
+	if err := task.WaitComplete(0.05); err == nil {
+		t.Fatal("WaitComplete returned nil while the MDI was still in flight")
 	}
 
+	done := make(chan error, 1)
+	go func() { done <- task.WaitComplete(condHang.Seconds()) }()
 	close(gate)
 
 	select {
@@ -91,7 +90,7 @@ func TestWaitComplete_SettlesNoMotionMDI(t *testing.T) {
 		if err != nil {
 			t.Fatalf("WaitComplete: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(condHang):
 		t.Fatal("WaitComplete did not return after the MDI settled")
 	}
 

@@ -206,13 +206,19 @@ func newMonitorTestTask(t *testing.T) (*Task, *trackingMotion, *mockIOWithStatus
 	return task, mot, io, stat, ep
 }
 
-// waitForCond polls cond every 2ms until it returns true or the deadline
-// elapses, returning cond's final value. Used to synchronize on a monitor
-// handler's LAST-set signal, so all of the handler's side effects are complete
-// before the test asserts them (the handlers set state/counters/errors in
-// sequence, not atomically).
-func waitForCond(d time.Duration, cond func() bool) bool {
-	deadline := time.Now().Add(d)
+// condHang bounds a wait for something another goroutine (the sequencer, a
+// producer, the monitor loop) is supposed to do. It is a hang guard, not part
+// of any verdict: a passing case returns the moment cond holds and spends none
+// of it, and a loaded host that runs the other goroutine late only makes the
+// wait longer, never the case fail.
+const condHang = 60 * time.Second
+
+// waitForCond polls cond until it holds and reports whether it did before the
+// hang guard. cond must be the final outcome the case waits for -- not a state
+// the task also shows before or on the way to it -- so seeing it once is
+// proof.
+func waitForCond(cond func() bool) bool {
+	deadline := time.Now().Add(condHang)
 	for {
 		if cond() {
 			return true
@@ -220,17 +226,15 @@ func waitForCond(d time.Duration, cond func() bool) bool {
 		if !time.Now().Before(deadline) {
 			return false
 		}
-		time.Sleep(2 * time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 }
 
-// waitExecState polls until task.execState == want (read under the task lock).
-func waitExecState(task *Task, want ExecState, d time.Duration) bool {
-	return waitForCond(d, func() bool {
-		task.mu.Lock()
-		defer task.mu.Unlock()
-		return task.execState == want
-	})
+// execStateIs reports task.execState == want, read under the task lock.
+func execStateIs(task *Task, want ExecState) bool {
+	task.mu.Lock()
+	defer task.mu.Unlock()
+	return task.execState == want
 }
 
 // TestMonitor_CommWatchdog_FaultsOnSustainedLoss is the regression test for the
@@ -238,6 +242,21 @@ func waitExecState(task *Task, want ExecState, d time.Duration) bool {
 // off instead of being silently skipped cycle after cycle. It drives
 // checkCommWatchdog directly so the threshold is crossed deterministically
 // (rather than waiting ~1 s of real ticks).
+// verdictTicks is how many monitor passes every check needs to reach its
+// verdict on an input that holds still: the longest debounce (the comm
+// watchdog's) and one more. A monitor that has stayed quiet for this many
+// passes stays quiet on that input for good.
+var verdictTicks = max(commWatchdogTicks, 3) + 1
+
+// tickN runs n passes of the safety loop on the test goroutine. Each pass
+// completes the stops it starts (monitor.tick), so the outcome can be checked
+// as soon as it returns.
+func tickN(mon *monitor, n int) {
+	for i := 0; i < n; i++ {
+		mon.tick()
+	}
+}
+
 func TestMonitor_CommWatchdog_FaultsOnSustainedLoss(t *testing.T) {
 	task, mot, io, stat, ep := newMonitorTestTask(t)
 	bringUp(t, task) // estop-reset -> on
@@ -312,10 +331,7 @@ func TestMonitor_ExternalEstop(t *testing.T) {
 	}
 	task.StartSequencer()
 
-	// Start monitor.
 	mon := newMonitor(task, nil, nil, io)
-	mon.start()
-	defer mon.stop()
 
 	// Assert machine is ON.
 	task.mu.Lock()
@@ -324,24 +340,9 @@ func TestMonitor_ExternalEstop(t *testing.T) {
 	}
 	task.mu.Unlock()
 
-	// Trigger external estop.
+	// Trigger external estop. The pass that sees it runs the whole teardown.
 	io.setEstop(true)
-
-	// checkEstop sets state=StateEstop FIRST, then aborts/disables/unhomes/stops
-	// spindles and publishes the operator error LAST. Synchronize on that last
-	// signal so every side effect below is guaranteed complete (polling on the
-	// early state==StateEstop was the source of this test's flakiness).
-	estopHandled := waitForCond(500*time.Millisecond, func() bool {
-		for _, e := range ep.getErrors() {
-			if e == "External E-Stop asserted" {
-				return true
-			}
-		}
-		return false
-	})
-	if !estopHandled {
-		t.Fatal("external estop not fully handled: no 'External E-Stop asserted' within deadline")
-	}
+	mon.tick()
 
 	// Verify state transitioned to ESTOP.
 	task.mu.Lock()
@@ -406,11 +407,7 @@ func TestMonitor_ExternalEstop_AlreadyEstopped(t *testing.T) {
 	io.setEstop(true)
 
 	mon := newMonitor(task, nil, nil, io)
-	mon.start()
-
-	// Give monitor time to run a few cycles.
-	time.Sleep(30 * time.Millisecond)
-	mon.stop()
+	tickN(mon, verdictTicks)
 
 	// Should NOT have called abort/disable since already estopped.
 	if mot.abortCount.Load() != 0 {
@@ -425,11 +422,9 @@ func TestMonitor_EstopClearedByHAL(t *testing.T) {
 	io.setEstop(true)
 
 	mon := newMonitor(task, nil, nil, io)
-	mon.start()
-	defer mon.stop()
 
 	// Verify still in ESTOP.
-	time.Sleep(20 * time.Millisecond)
+	tickN(mon, verdictTicks)
 	task.mu.Lock()
 	if task.state != StateEstop {
 		t.Fatalf("expected StateEstop, got %s", task.state)
@@ -439,18 +434,7 @@ func TestMonitor_EstopClearedByHAL(t *testing.T) {
 	// Simulate emc-enable-in going high (external estop released,
 	// user-enable-out already high from a prior EstopOff call).
 	io.setEstop(false)
-
-	// Wait for monitor to detect it.
-	deadline := time.Now().Add(50 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		task.mu.Lock()
-		s := task.state
-		task.mu.Unlock()
-		if s == StateEstopReset {
-			break
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
+	mon.tick()
 
 	task.mu.Lock()
 	state := task.state
@@ -502,23 +486,12 @@ func TestMonitor_MachineOff_EstopSilent(t *testing.T) {
 	mot.abortCount.Store(0)
 
 	mon := newMonitor(task, nil, nil, io)
-	mon.start()
-	defer mon.stop()
 
 	// Simulate emc-enable-in going low (HW drops it when machine is off).
+	// The state follows in the pass that sees it; the passes after it show
+	// the monitor stays silent.
 	io.setEstop(true)
-
-	// Wait for monitor to detect it.
-	deadline := time.Now().Add(50 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		task.mu.Lock()
-		s := task.state
-		task.mu.Unlock()
-		if s == StateEstop {
-			break
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
+	tickN(mon, verdictTicks)
 
 	task.mu.Lock()
 	state := task.state
@@ -557,18 +530,13 @@ func TestMonitor_MotionError(t *testing.T) {
 	task.StartSequencer()
 
 	mon := newMonitor(task, nil, nil, io)
-	mon.start()
-	defer mon.stop()
 
-	// Trigger a rejected motion command (cmd_status_t >= 2).
+	// Trigger a rejected motion command (cmd_status_t >= 2): the pass that
+	// sees it runs the whole error stop.
 	stat.setMotionError()
-
-	// checkMotionErrors sets ExecError LAST (after abort + spindle-off +
-	// StartSequencer), so synchronizing on it guarantees those side effects are
-	// done — and avoids the transient ExecDone that the aborted old sequencer
-	// briefly sets (the flake).
-	if !waitExecState(task, ExecError, 500*time.Millisecond) {
-		t.Fatal("motion error not handled: execState never reached ExecError")
+	mon.tick()
+	if !execStateIs(task, ExecError) {
+		t.Fatal("motion error not handled: execState is not ExecError after the pass that saw it")
 	}
 
 	if mot.abortCount.Load() == 0 {
@@ -609,12 +577,12 @@ func TestMonitor_MotionDisabled(t *testing.T) {
 	stat.setEnabled(0)
 
 	mon := newMonitor(task, nil, nil, io)
-	mon.start()
-	defer mon.stop()
 
-	// checkMotionEnabled sets ExecError LAST; synchronize on it.
-	if !waitExecState(task, ExecError, 500*time.Millisecond) {
-		t.Fatal("self-disable not handled: execState never reached ExecError")
+	// checkMotionEnabled trips on the 3rd consecutive disabled sample
+	// (TestMonitor_MotionDisabled_Debounced pins the count).
+	tickN(mon, 3)
+	if !execStateIs(task, ExecError) {
+		t.Fatal("self-disable not handled: execState is not ExecError after 3 disabled samples")
 	}
 
 	if mot.abortCount.Load() == 0 {
@@ -642,12 +610,10 @@ func TestMonitor_SoftLimit(t *testing.T) {
 	}
 
 	mon := newMonitor(task, nil, nil, io)
-	mon.start()
-	defer mon.stop()
 
 	// Trigger soft limit.
 	stat.setSoftLimit()
-	time.Sleep(50 * time.Millisecond)
+	tickN(mon, verdictTicks)
 
 	// The task must stay quiet: motmod owns the soft-limit message and names
 	// the joint and the limit value, so a task-side "On Soft Limit" would only
@@ -659,7 +625,7 @@ func TestMonitor_SoftLimit(t *testing.T) {
 	}
 
 	stat.clearSoftLimit()
-	time.Sleep(30 * time.Millisecond)
+	tickN(mon, verdictTicks)
 	if errs := ep.getErrors(); len(errs) != 0 {
 		t.Errorf("clearing the soft limit must stay quiet too, got %v", errs)
 	}
@@ -679,15 +645,13 @@ func TestMonitor_IOError(t *testing.T) {
 	task.StartSequencer()
 
 	mon := newMonitor(task, nil, nil, io)
-	mon.start()
-	defer mon.stop()
 
-	// Trigger IO error with reason <= 0 (hard fault).
+	// Trigger IO error with reason <= 0 (hard fault): the pass that sees it
+	// runs the whole error stop.
 	io.setError(-1)
-
-	// Synchronize on the terminal ExecError (set last by checkMotionErrors).
-	if !waitExecState(task, ExecError, 500*time.Millisecond) {
-		t.Fatal("IO hard fault not handled: execState never reached ExecError")
+	mon.tick()
+	if !execStateIs(task, ExecError) {
+		t.Fatal("IO hard fault not handled: execState is not ExecError after the pass that saw it")
 	}
 
 	if mot.abortCount.Load() == 0 {
@@ -725,13 +689,11 @@ func TestMonitor_IOSoftFault_NoAbort(t *testing.T) {
 	mot.abortCount.Store(0)
 
 	mon := newMonitor(task, nil, nil, io)
-	mon.start()
-	defer mon.stop()
 
 	io.setError(1) // reason > 0: soft fault, must be ignored by the safety monitor
 
-	// Give the monitor several ticks to (wrongly) react, then assert it didn't.
-	time.Sleep(30 * time.Millisecond)
+	// Every check has reached its verdict on this input; it did not react.
+	tickN(mon, verdictTicks)
 
 	if got := mot.abortCount.Load(); got != 0 {
 		t.Errorf("soft IO fault (reason>0) must NOT abort, got %d Abort calls", got)
@@ -765,7 +727,7 @@ func TestMonitor_EstopDetectionWhileCmdMuHeld(t *testing.T) {
 
 	// Detection + signal phase must complete without cmdMu: state flips to
 	// ESTOP and motion is aborted+disabled.
-	if !waitForCond(2*time.Second, func() bool {
+	if !waitForCond(func() bool {
 		task.mu.Lock()
 		st := task.state
 		task.mu.Unlock()

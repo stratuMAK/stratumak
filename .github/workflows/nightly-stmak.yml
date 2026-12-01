@@ -81,14 +81,14 @@ jobs:
       # nothing on the happy path.
       env:
         STMAK_TEST_TIMEOUT_SCALE: "4"
-      # What we are after is any "WARNING: DATA RACE" in the server logs, which
-      # the next step turns into a failure — a timing casualty must not fail the
-      # job before we get to look.
-      continue-on-error: true
+      # A failing runtest fails the job: the suite's verdicts do not depend
+      # on timing, so a failure here is a finding, not a casualty. The data
+      # race check below runs either way.
       run: |
         cd src
         ../scripts/rip-environment runtests -p
     - name: Fail on any detected data race
+      if: ${{ !cancelled() }}
       run: |
         if grep -rl 'WARNING: DATA RACE' tests/ --include=server.log --include=result --include=stderr; then
           echo "Data race(s) detected in runtests server logs" >&2

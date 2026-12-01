@@ -443,10 +443,19 @@ func TestRTBridgeOnThread(t *testing.T) {
 
 	// A reader polling much faster than the thread: never backwards, fresh
 	// exactly when the cycle moved.
-	prev := uint32(0)
-	end := time.Now().Add(100 * time.Millisecond)
-	for time.Now().Before(end) {
+	// Until the cycle has moved under the reader a number of times, so the
+	// checks below have seen fresh reads, however the host schedules the
+	// thread (a hang guard bounds it).
+	prev, fresh := uint32(0), 0
+	end := time.Now().Add(60 * time.Second)
+	for fresh < 20 {
+		if time.Now().After(end) {
+			t.Fatalf("only %d fresh reads: the thread does not cycle", fresh)
+		}
 		isNew := rig.ToGo.Read(&rf)
+		if isNew {
+			fresh++
+		}
 		cy := uint32(rf.Cycle)
 		switch {
 		case prev != 0 && cy < prev:
@@ -463,9 +472,7 @@ func TestRTBridgeOnThread(t *testing.T) {
 	if _, err := halcmd.DelFunctsByComp(p.comp.ID()); err != nil {
 		t.Fatalf("DelFunctsByComp: %v", err)
 	}
-	if err := halcmd.WaitCycleAdvance(); err != nil {
-		t.Fatalf("WaitCycleAdvance: %v", err)
-	}
+	waitCycleAdvance(t)
 	// The function is off the thread now, so the cycle counter cannot move:
 	// the stall bound is certain to be hit, however short. Its own context,
 	// so time the waits above took cannot turn this into a deadline error.

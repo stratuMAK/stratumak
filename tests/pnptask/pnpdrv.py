@@ -263,6 +263,11 @@ class Machine:
             lambda s: abs(s[px] - x) <= tol and abs(s[py] - y) <= tol,
             "picker %d to reach (%g, %g)" % (picker, x, y), timeout=timeout)
 
+    def scene_grants(self):
+        """How often the scene lock has been taken so far, counted in the
+        servo thread (pnptask.hal)."""
+        return raw_get("pnp.scene.grants.count")
+
     def wait_still(self, timeout=None):
         """Wait for the machine to come to rest, and for the module to have
         published the position it rests at.

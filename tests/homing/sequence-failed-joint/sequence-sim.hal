@@ -33,3 +33,15 @@ net j1-home-err   => homemod.1.homing-error
 net estop-loop      iocontrol.user-enable-out iocontrol.emc-enable-in
 net tool-prep-loop  iocontrol.tool-prepare    iocontrol.tool-prepared
 net tool-change-loop iocontrol.tool-change    iocontrol.tool-changed
+
+# Test instruments, counted in the servo thread: sf.cycles counts every other
+# servo cycle (charge_pump toggles once per cycle, updown counts its rising
+# edges), sf.homings0 counts each time joint 0 starts homing -- a start that
+# is not done yet still counts.
+load charge_pump <sf.tick>
+load updown <sf.cycles,sf.homings0>
+addf sf.tick     servo-thread
+addf sf.cycles   servo-thread
+addf sf.homings0 servo-thread
+net sf-tick     sf.tick.out    => sf.cycles.countup
+net sf-homing0  joint.0.homing => sf.homings0.countup

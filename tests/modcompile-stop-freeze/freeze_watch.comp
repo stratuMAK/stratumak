@@ -1,8 +1,8 @@
 component freeze_watch "holds stmakd's second stop phase open and says which counter still moved";
 // Loaded first, so its LateStop runs last, after every other component's --
 // where the fieldbus driver's stands on a machine.  It keeps that phase open
-// for 200 ms with the threads cycling and reports how far the two counters
-// got in it.
+// with the threads cycling until the running counter has moved 100 cycles,
+// and reports how far the two counters got in it.
 pin in u32 frozen;
 pin in u32 running;
 option run_after_stop yes;
@@ -14,14 +14,22 @@ license "GPL";
 #include <unistd.h>
 
 typedef struct {
-  volatile int watch;
+  volatile int watch, based;
   volatile unsigned frozen0, frozen1, running0, running1;
 } freeze_watch_data;
 
 static void watch_late_stop(cmod_t *self) {
   inst_t *__comp_inst = (inst_t *)self;
   data.watch = 1;
-  usleep(200000);
+  /* The phase is held open for 100 cycles of the running counter, not for a
+     fixed time: a loaded host runs fewer cycles in any span, and "frozen did
+     not move" is only worth the cycles it was watched over.  The 30 s bound
+     is a hang guard for threads that do not cycle at all (then "running
+     moved no" is reported). */
+  for (int i = 0; i < 300000; i++) {
+    if (data.based && data.running1 - data.running0 > 100) break;
+    usleep(100);
+  }
   data.watch = 2;
   usleep(5000);
   STMAK_LOG(STMAK_LOG_INFO, "freeze_watch: frozen moved %s, running moved %s",
@@ -36,9 +44,10 @@ EXTRA_SETUP() {
 
 FUNCTION(_) {
   if (data.watch == 1) {
-    if (data.frozen0 == 0 && data.running0 == 0) {
+    if (!data.based) {
       data.frozen0 = frozen;
       data.running0 = running;
+      data.based = 1;
     }
     data.frozen1 = frozen;
     data.running1 = running;

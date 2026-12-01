@@ -28,7 +28,6 @@
 # FAIL (pre-fix): the joints in sequences 1 and 2 are still sitting at the
 #                 position they were moved to.
 
-import time
 
 import gmi
 import stmak_test
@@ -90,7 +89,17 @@ c.unhome(1)
 stmak_test.wait_stat(s, lambda st: homed() == [True, False, True],
                      "joint 1 unhomed",
                      detail=lambda st: "homed=%s" % (homed(),))
-time.sleep(3.0 * stmak_test.scale())
+# A frozen FSM resumes in the servo cycles right after the unhome; 1000 of
+# them (a second of servo time) is far past that, counted in the servo thread
+# however the host schedules this script. A resumed sequence starts joint 1
+# homing, which is counted even if it has not finished.
+homings = stmak_test.getp("rh.homings.count")
+cycles = stmak_test.getp("rh.cycles.count")
+stmak_test.wait_until(lambda: stmak_test.getp("rh.cycles.count") - cycles >= 500,
+                      "1000 servo cycles to pass")
+if stmak_test.getp("rh.homings.count") != homings:
+    stmak_test.fail("joint 1 started homing after being unhomed — a stale "
+                    "homing sequence resumed")
 now = homed()
 if now != [True, False, True]:
     stmak_test.fail("joint 1 homed itself after being unhomed — a stale "

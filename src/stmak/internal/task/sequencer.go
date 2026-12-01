@@ -500,6 +500,7 @@ func (t *Task) seqCheckPause() bool {
 		t.mu.Lock()
 		resumeCh := t.seqResumeCh
 		t.mu.Unlock()
+		t.seqParks.Add(1)
 		select {
 		case <-abort:
 			return true // aborted — aborter owns the terminal state

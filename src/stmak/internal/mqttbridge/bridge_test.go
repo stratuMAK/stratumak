@@ -15,6 +15,8 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -526,7 +528,7 @@ func TestPublishTickPendingTokenCountsAsPublished(t *testing.T) {
 	go func() { b.publishTick(b.handlers[0]); close(done) }()
 	select {
 	case <-done:
-	case <-time.After(2 * time.Second):
+	case <-time.After(30 * time.Second): // a hang guard: a blocking tick never returns
 		t.Fatal("publishTick blocked on an unacked token")
 	}
 
@@ -806,10 +808,19 @@ func TestDryrunStartStopAdvancesLiveness(t *testing.T) {
 	}
 
 	// stop() must join the publish goroutines; if it did not, the count would
-	// keep moving after it returned.
+	// keep moving after it returned. Once no publish loop is left nothing can
+	// move it any more, so the count then is final.
 	stop()
 	after := b.pubCount.Get()
-	time.Sleep(30 * time.Millisecond)
+	deadline = time.After(30 * time.Second) // a hang guard
+	for publishLoops() != 0 {
+		select {
+		case <-deadline:
+			t.Fatal("a publish loop is still running after stop()")
+		default:
+			time.Sleep(time.Millisecond)
+		}
+	}
 	if b.pubCount.Get() != after {
 		t.Error("publish-count advanced after stop() — a publish loop outlived it")
 	}
@@ -844,4 +855,12 @@ func TestNewBridgeRejectsDuplicatePinNames(t *testing.T) {
 	if _, err := newBridge(comp, name, cfg, testLogger(), true); err == nil {
 		t.Fatal("expected a duplicate-pin error")
 	}
+}
+
+// publishLoops counts the running publish goroutines (the package's tests run
+// one at a time, and every test stops its bridge).
+func publishLoops() int {
+	buf := make([]byte, 1<<20)
+	buf = buf[:runtime.Stack(buf, true)]
+	return strings.Count(string(buf), "(*bridge).publishLoop(")
 }

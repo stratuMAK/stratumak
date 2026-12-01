@@ -85,9 +85,12 @@ if not homed:
         print("  operator errors: %r" % errors)
     sys.exit(1)
 
-# Give a moment for any late fault (limit error after homing flag drops,
-# following error, amp fault) to surface.
-time.sleep(0.3)
+# Let any late fault (limit error after the homing flag drops, following
+# error, amp fault) surface: 300 servo cycles, counted in the servo thread, so
+# the window is the machine's time however the host schedules this script.
+cycles = stmak_test.getp("sj.cycles.count")
+stmak_test.wait_until(lambda: stmak_test.getp("sj.cycles.count") - cycles >= 150,
+                      "300 servo cycles to pass")
 s.poll()
 drain_errors()
 
