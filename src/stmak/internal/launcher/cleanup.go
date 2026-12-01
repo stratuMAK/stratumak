@@ -23,8 +23,9 @@ func (l *Launcher) cleanup() {
 
 // doCleanup executes the full shutdown sequence in strict reverse of startup
 // order.  The critical invariant is that hal_stop_threads() is called (and
-// blocks until all RT threads are idle) BEFORE any module Stop/Destroy calls
-// that free resources accessed by RT functions.
+// blocks, past the cycle barrier, until no RT function executes any more)
+// BEFORE any module Destroy call that frees resources accessed by RT
+// functions.
 //
 // Startup order (from Run()):
 //  1. RtapiAppInit
@@ -107,9 +108,8 @@ func (l *Launcher) doCleanup() {
 	//
 	// Wait for a full cycle of every realtime thread first: what Stop() wrote
 	// is only a value in HAL memory until a thread has run the function that
-	// puts it on the wire.  Best effort — a timeout here means the threads are
-	// already not cycling, in which case waiting longer changes nothing and the
-	// late stops should still run.
+	// puts it on the wire.  The barrier waits as long as a thread still runs;
+	// a thread that has left the thread list runs nothing and counts as done.
 	if l.halComp != nil {
 		if err := halcmd.WaitCycleAdvance(); err != nil {
 			l.logger.Debug("cycle advance before late stop did not complete", "err", err)
@@ -125,20 +125,23 @@ func (l *Launcher) doCleanup() {
 	// uninitialized HAL shared memory.
 	if l.halComp != nil {
 		// Step 3 — Stop all realtime threads SYNCHRONOUSLY.
-		// hal_stop_threads() now clears threads_running AND waits for every
-		// RT thread to finish its current cycle (idle flag).  After this
-		// returns, no HAL RT function is executing and none will execute
-		// again.  This makes it safe to free module resources below.
+		// hal_stop_threads() clears threads_running AND waits, without a
+		// timeout, until every thread has completed a cycle that started
+		// after that (the cycle barrier).  After this returns, no HAL RT
+		// function is executing and none will execute again.  This makes it
+		// safe to free module resources below.
+		//
+		// A HAL file's "lock all" refuses the stop (HAL_LOCK_RUN), and the
+		// frees below would then run under live threads. The lock guards a
+		// running system against changes; it is not a reason to keep the
+		// threads running into teardown, so it goes first.
+		if err := halcmd.SetLock(0); err != nil {
+			l.logger.Error("clearing the HAL lock for shutdown failed", "error", err)
+		}
 		l.logger.Debug("stopping realtime threads (synchronous)")
 		if err := halcmd.StopThreads(); err != nil {
-			l.logger.Debug("hal stop threads returned error", "error", err)
+			l.logger.Error("hal stop threads failed", "error", err)
 		}
-
-		// ── RT barrier: all threads are idle past this point ──
-
-		// Step 3b — Destroy retain component (safe — threads are idle).
-		l.logger.Debug("destroying retain component")
-		l.destroyRetain()
 
 		// Step 6 — Run [HAL]SHUTDOWN script if configured.
 		if l.ini != nil {
@@ -147,8 +150,23 @@ func (l *Launcher) doCleanup() {
 				if err := halExec.ExecuteShutdown(); err != nil {
 					l.logger.Debug("HAL shutdown script returned error", "error", err)
 				}
+				// The script may have started the threads again ("start"),
+				// and locked HAL again: they are stopped, past the barrier,
+				// before anything is freed below.
+				if err := halcmd.SetLock(0); err != nil {
+					l.logger.Error("clearing the HAL lock after the shutdown script failed", "error", err)
+				}
+				if err := halcmd.StopThreads(); err != nil {
+					l.logger.Error("hal stop threads after the shutdown script failed", "error", err)
+				}
 			}
 		}
+
+		// ── RT barrier: no RT function executes past this point ──
+
+		// Step 3b — Destroy retain component (safe — threads are stopped).
+		l.logger.Debug("destroying retain component")
+		l.destroyRetain()
 
 		// Step 7 — Destroy C plugin modules (reverse of load, frees resources).
 		l.logger.Debug("destroying C plugin modules")

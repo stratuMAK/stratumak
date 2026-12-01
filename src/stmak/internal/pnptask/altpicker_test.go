@@ -681,8 +681,8 @@ func TestSlowGripperKeepsJudging(t *testing.T) {
 	f.sim.set(func(s *machineSim) { s.jammedClosed = true })
 	f.press(f.m.pins.pickers[0].manualClose)
 	// Three judgement windows of servo time, which is the point: each one has
-	// to re-arm rather than give up. The window is the settle time with its
-	// margin (settleTime), and the loop acts on every cycle of the three.
+	// to re-arm rather than give up. The window is the settle time
+	// (settleTime), and the loop acts on every cycle of the three.
 	f.servo(3 * settleTime(f.m.pins.pickSettleTime.Get()))
 
 	// The air comes back; the grip completes and the record is restored.

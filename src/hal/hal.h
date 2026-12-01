@@ -857,6 +857,9 @@ extern int hal_add_funct_to_thread_ex(const char *funct_name,
     a call to hal_export_funct().
     'thread_name' is the name of a thread which currently calls
     the function.
+    It returns once no thread executes the function through the removed
+    entry any more: it waits, without a timeout, for every thread to
+    complete a cycle (at least two periods of the slowest thread).
     Returns 0, or a negative error code.    Call
     only from within user space or init code, not from
     realtime code.
@@ -876,6 +879,9 @@ extern int hal_start_threads_ex(char *err, int errlen);
 /** hal_stop_threads() stops all threads that were previously
     started by hal_start_threads().  It should be called before
     any component that is part of a system exits.
+    It returns once no thread executes a function any more: it waits,
+    without a timeout, for every thread to complete a cycle that started
+    after the run flag was cleared.
     On success it returns 0, on failure a negative
     error code.
 */

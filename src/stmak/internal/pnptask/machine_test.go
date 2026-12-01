@@ -2067,33 +2067,127 @@ func TestDeadlineAlreadyDueRings(t *testing.T) {
 	}
 }
 
-// TestDwellZeroWaitsForTheFeedback: a dwell of 0 ends on the first frame that
-// can show the answer to a command written just before it -- sampled after the
-// cycle that put the command on the pins -- also when the wait before it ended
-// exactly on its deadline.
-func TestDwellZeroWaitsForTheFeedback(t *testing.T) {
-	m, c, _ := loopByHand(t, 1000)
+// TestGripSettleCountsFromThePin: a grip settle counts from the cycle
+// function's run that put the close command on its pin, not from the frame the
+// loop wrote it after. A loop late with its commit -- a loaded host -- takes
+// nothing off the gripper's settle time, and the settle is over on the first
+// frame that is that far past the run: with a settle time of 0 the very next
+// one, since the run that writes the command sampled its inputs before.
+func TestGripSettleCountsFromThePin(t *testing.T) {
+	for _, settle := range []time.Duration{0, 10 * time.Millisecond} {
+		t.Run(settle.String(), func(t *testing.T) {
+			m, c, _ := loopByHand(t, 1000)
+			if !c.tick() {
+				t.Fatal("the first wait did not end")
+			}
+			inner, applied := m.rt.runRT, uint32(0)
+			m.rt.runRT = func() {
+				inner()
+				if applied == 0 && m.pins.pickers[0].close.pin.Get() {
+					applied = m.rt.bell.Cycle()
+				}
+			}
+			// The loop is late: the servo thread runs on while it works on
+			// the frame it read.
+			for range 5 {
+				m.rt.invoke()
+			}
+			m.pins.pickers[0].close.Set(true)
+			if err := c.awaitGrip(0, settle, nil, 0, ""); err != nil {
+				t.Fatalf("awaitGrip: %v", err)
+			}
+			want := uint32(max(settle/time.Millisecond, 1))
+			if got := uint32(m.rt.in.cycle) - applied; applied == 0 || got != want {
+				t.Errorf("the settle ended %d cycles after the close reached its pin (cycle %d), want %d",
+					got, applied, want)
+			}
+		})
+	}
+}
 
-	c.wakeBy(c.now + 3*time.Millisecond)
+// TestGripWaitFailsAfterTheSettleFromThePin: a wait for the gripper's answer
+// that does not come fails once the settle time has passed since the command
+// reached its pin, not since the frame the loop wrote it after.
+func TestGripWaitFailsAfterTheSettleFromThePin(t *testing.T) {
+	m, c, _ := loopByHand(t, 1000)
+	m.pins.pickers[0].close.Set(true)
 	if !c.tick() {
 		t.Fatal("the first wait did not end")
 	}
-	// The cycle that puts the close on its pin sampled its inputs before it
-	// wrote: the answer is in the frame of a later one.
 	inner, applied := m.rt.runRT, uint32(0)
 	m.rt.runRT = func() {
 		inner()
-		if applied == 0 && m.pins.pickers[0].close.pin.Get() {
+		if applied == 0 && !m.pins.pickers[0].close.pin.Get() {
 			applied = m.rt.bell.Cycle()
 		}
 	}
-	m.pins.pickers[0].close.Set(true)
-	if err := c.dwell(0); err != nil {
-		t.Fatalf("dwell(0): %v", err)
+	for range 5 {
+		m.rt.invoke()
 	}
-	if got := uint32(m.rt.in.cycle); applied == 0 || got <= applied {
-		t.Errorf("the dwell ended on the frame of cycle %d, the close reached its pin in cycle %d: want a later frame",
-			got, applied)
+	m.pins.pickers[0].close.Set(false)
+	settle := 10 * time.Millisecond
+	err := c.awaitGrip(0, settle, func() bool { return false }, errPickerOpenFail, "picker 0 to open")
+	if fe, ok := err.(*pnpFault); !ok || fe.id != errPickerOpenFail {
+		t.Fatalf("awaitGrip: %v, want PICKER_OPEN_FAILED", err)
+	}
+	if got := uint32(m.rt.in.cycle) - applied; applied == 0 || got != uint32(settle/time.Millisecond) {
+		t.Errorf("the wait failed %d cycles after the open reached its pin (cycle %d), want %d",
+			got, applied, settle/time.Millisecond)
+	}
+}
+
+// TestGripWaitOnAStandingLevel: a wait for the gripper's answer to a level
+// that has stood on the pin for long -- an open after the estop dropped the
+// close, with the air only now back -- still gives the gripper the settle time
+// from the call: a standing level says nothing about where the jaws are.
+func TestGripWaitOnAStandingLevel(t *testing.T) {
+	m, c, _ := loopByHand(t, 1000)
+	for range 50 {
+		m.rt.invoke()
+	}
+	if !c.tick() {
+		t.Fatal("the first wait did not end")
+	}
+	if m.rt.in.close[0].level != 0 {
+		t.Fatal("picker 0's close is not low")
+	}
+	start, settle := c.now, 10*time.Millisecond
+	m.pins.pickers[0].close.Set(false)
+	err := c.awaitGrip(0, settle, func() bool { return false }, errPickerOpenFail, "picker 0 to open")
+	if fe, ok := err.(*pnpFault); !ok || fe.id != errPickerOpenFail {
+		t.Fatalf("awaitGrip: %v, want PICKER_OPEN_FAILED", err)
+	}
+	if c.now != start+settle {
+		t.Errorf("the wait failed at %v, %v after the call; want the settle time %v", c.now, c.now-start, settle)
+	}
+}
+
+// TestRestoredHeldCheckCountsFromThePin: the check of a restored held record
+// reads the gripper's answer to the re-driven close no earlier than the pick
+// settle time after that close reached its pin, however late the loop's
+// commit of it was.
+func TestRestoredHeldCheckCountsFromThePin(t *testing.T) {
+	m, c, _ := loopByHand(t, 1000)
+	m.pins.pickSettleTime.Set(0.01)
+	m.world.held[0] = heldMaterial{present: true, station: 10}
+	m.world.restoredHeld[0] = true
+	m.pins.pickers[0].close.Set(true)
+	c.heldVerify = c.now + settleTime(m.pins.pickSettleTime.Get())
+	// The loop is late with the commit.
+	for range 5 {
+		m.rt.invoke()
+	}
+	for !c.heldVerifyReady() {
+		if !c.tick() {
+			t.Fatal("the check never became due")
+		}
+	}
+	cl := m.rt.in.close[0]
+	if cl.level == 0 {
+		t.Fatal("judged before the close reached its pin")
+	}
+	if want := time.Duration(cl.since_ns) + 10*time.Millisecond; c.now != want {
+		t.Errorf("due at %v, want the settle time after the pin (%v)", c.now, want)
 	}
 }
 
@@ -2148,10 +2242,24 @@ func TestDeadlinesArmedWhereTheyAreSet(t *testing.T) {
 		t.Errorf("manual close: judged at %v, wake at %v", c.manualGrip[0], c.wakeAt)
 	}
 
-	// Judged with the gripper still open: re-armed.
-	c.wakeAt = 0
-	c.now = c.manualGrip[0]
-	c.updateManualGrip()
+	// Judged, once the close is on its pin and settled, with the gripper
+	// still open: re-armed.
+	for armed := c.manualGrip[0]; c.manualGrip[0] == armed; {
+		if !c.tick() {
+			t.Fatal("the manual close was never judged")
+		}
+		c.in.pickerOpened[0] = true
+		c.wakeAt = 0
+		c.updateManualGrip()
+		// On its pin and not yet settled: the wake for the settle's end is
+		// asked for here, not left to the idle wake.
+		if cl := m.rt.in.close[0]; cl.level != 0 && c.manualGrip[0] == armed {
+			want := max(time.Duration(cl.since_ns)+settleTime(m.pins.pickSettleTime.Get()), armed)
+			if c.wakeAt != want {
+				t.Fatalf("manual close on its pin since %v: wake at %v, want %v", cl.since_ns, c.wakeAt, want)
+			}
+		}
+	}
 	if c.manualGrip[0] <= c.now || c.wakeAt != c.manualGrip[0] {
 		t.Errorf("re-armed manual close: judged at %v, wake at %v", c.manualGrip[0], c.wakeAt)
 	}

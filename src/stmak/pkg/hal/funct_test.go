@@ -11,6 +11,8 @@ package hal_test
 
 import (
 	"errors"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -259,21 +261,149 @@ func TestExportFunctOnThread(t *testing.T) {
 	scene.Free()
 }
 
-// waitCycleAdvance waits until every thread has completed a full cycle that
-// started after the call. halcmd.WaitCycleAdvance gives up after a bound of
-// its own (two periods, 100 ms at least); on a loaded host a thread can take
-// longer, and its timeout only means "not yet" -- so it is asked again, under
-// a hang guard.
+// waitCycleAdvance is the cycle barrier, which has no timeout of its own: a
+// thread that never cycles hangs the case until the test binary's timeout.
 func waitCycleAdvance(t *testing.T) {
 	t.Helper()
-	deadline := time.Now().Add(60 * time.Second)
-	for {
-		err := halcmd.WaitCycleAdvance()
-		if err == nil {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("WaitCycleAdvance: %v", err)
-		}
+	if err := halcmd.WaitCycleAdvance(); err != nil {
+		t.Fatalf("WaitCycleAdvance: %v", err)
 	}
+}
+
+// inCall reports whether a goroutine is inside fn (a cgo call shows in its
+// stack as fn's frame): the test's proof that a call has been entered.
+func inCall(fn string) bool {
+	buf := make([]byte, 1<<20)
+	buf = buf[:runtime.Stack(buf, true)]
+	return strings.Contains(string(buf), fn+"(")
+}
+
+// gateThread puts the gate function on a 1 ms thread of its own and starts
+// the threads; it returns the component. Cleanup lets the gate go before the
+// threads are stopped and deleted (unless freed says the block is gone).
+func gateThread(t *testing.T, gate rtfuncttest.Gate, name string, freed *bool) *hal.Component {
+	t.Helper()
+	comp, err := hal.NewRTComponent(name)
+	if err != nil {
+		t.Fatalf("NewRTComponent: %v", err)
+	}
+	t.Cleanup(func() { _ = comp.Exit() })
+	if err := comp.ExportFunct("gate", rtfuncttest.GateFunct(), gate.Arg(), false, false); err != nil {
+		t.Fatalf("ExportFunct: %v", err)
+	}
+	if err := comp.Ready(); err != nil {
+		t.Fatalf("Ready: %v", err)
+	}
+	thread := name + "-servo"
+	if err := halcmd.CreateThreadCPU(thread, 1_000_000, 1, -1); err != nil {
+		t.Fatalf("CreateThreadCPU: %v", err)
+	}
+	t.Cleanup(func() { _ = halcmd.ThreadDelete(thread) })
+	if err := halcmd.AddF(name+".gate", thread, -1); err != nil {
+		t.Fatalf("AddF: %v", err)
+	}
+	if err := halcmd.StartThreads(); err != nil {
+		t.Fatalf("StartThreads: %v", err)
+	}
+	t.Cleanup(func() { _ = halcmd.StopThreads() })
+	// Registered last, so it runs first: the thread is let go before the
+	// stop and the delete wait for it.
+	t.Cleanup(func() {
+		if !*freed {
+			gate.Hold(false)
+		}
+	})
+	return comp
+}
+
+// holdInside closes the gate and waits until a call is held inside it (the
+// function says which: it saw the gate closed); it returns that call's
+// number. Passed reaches it only once the call has run to its end.
+func holdInside(t *testing.T, gate rtfuncttest.Gate) int64 {
+	t.Helper()
+	gate.Hold(true)
+	deadline := time.Now().Add(60 * time.Second) // a hang guard
+	for gate.Holding() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	held := gate.Holding()
+	if held == 0 {
+		t.Fatal("no call of the gate function was held")
+	}
+	return held
+}
+
+// releaseAfterEntering opens the gate once a goroutine is inside fn, and
+// half a second later: longer than any bound a barrier could have had (two
+// periods, a 100 ms floor), counted from inside the call. The verdict is the
+// order the caller checks, not this time.
+func releaseAfterEntering(gate rtfuncttest.Gate, fn string) {
+	go func() {
+		for !inCall(fn) {
+			time.Sleep(time.Millisecond)
+		}
+		time.Sleep(500 * time.Millisecond)
+		gate.Hold(false)
+	}()
+}
+
+// TestCycleBarrierWaitsForALateThread: the cycle barrier in front of a free
+// waits for a thread that is late -- held inside a cycle far longer than two
+// periods and any scheduling margin -- instead of giving up and letting the
+// caller free what that cycle is still executing. It returns only after the
+// held call has run to its end, and without an error.
+func TestCycleBarrierWaitsForALateThread(t *testing.T) {
+	gate := rtfuncttest.NewGate()
+	if !gate.Valid() {
+		t.Fatal("NewGate: RTCalloc returned nil")
+	}
+	freed := false
+	comp := gateThread(t, gate, "test-rt-gate", &freed)
+
+	held := holdInside(t, gate)
+	releaseAfterEntering(gate, "halcmd.halWaitCycleAdvance")
+	err := halcmd.WaitCycleAdvance()
+	passed := gate.Passed()
+	if err != nil {
+		t.Fatalf("WaitCycleAdvance: %v", err)
+	}
+	if passed < held {
+		t.Errorf("the barrier returned while call %d was still held in its cycle (passed %d)", held, passed)
+	}
+
+	if _, err := halcmd.DelFunctsByComp(comp.ID()); err != nil {
+		t.Fatalf("DelFunctsByComp: %v", err)
+	}
+	gate.Free()
+	freed = true
+}
+
+// TestDelFunctsWhileACycleStandsOnIt: a function taken off a thread while a
+// cycle is inside it. The cycle finishes the call and walks on -- the entry
+// it stands on is neither cleared nor recycled under it -- and the removal
+// returns only once that call is over, so the caller may free its block at
+// once. The thread keeps cycling afterwards.
+func TestDelFunctsWhileACycleStandsOnIt(t *testing.T) {
+	gate := rtfuncttest.NewGate()
+	if !gate.Valid() {
+		t.Fatal("NewGate: RTCalloc returned nil")
+	}
+	freed := false
+	comp := gateThread(t, gate, "test-rt-gate-del", &freed)
+
+	held := holdInside(t, gate)
+	releaseAfterEntering(gate, "halcmd.halDelFunctsByComp")
+	removed, err := halcmd.DelFunctsByComp(comp.ID())
+	passed := gate.Passed()
+	if err != nil || removed != 1 {
+		t.Fatalf("DelFunctsByComp: removed %d, %v; want 1", removed, err)
+	}
+	if passed < held {
+		t.Fatalf("the removal returned while call %d was still held in its cycle (passed %d)", held, passed)
+	}
+	gate.Free()
+	freed = true
+
+	// The thread survived the removal and still runs its cycles.
+	waitCycleAdvance(t)
 }

@@ -32,6 +32,12 @@ static void set_query(rtft_scene_t *s, double x, double y) { s->px = x; s->py = 
 static void set_out(rtft_scene_t *s, void *slot) { s->out = (stmak_hal_bit_t **)slot; }
 static long get_calls(rtft_scene_t *s) { return s->calls; }
 static long get_last_period(rtft_scene_t *s) { return s->last_period; }
+
+static size_t gate_size(void) { return sizeof(rtft_gate_t); }
+static void gate_hold(rtft_gate_t *g, int hold) { __atomic_store_n(&g->hold, hold, __ATOMIC_SEQ_CST); }
+static long gate_entered(rtft_gate_t *g) { return __atomic_load_n(&g->entered, __ATOMIC_SEQ_CST); }
+static long gate_passed(rtft_gate_t *g) { return __atomic_load_n(&g->passed, __ATOMIC_SEQ_CST); }
+static long gate_holding(rtft_gate_t *g) { return __atomic_load_n(&g->holding, __ATOMIC_SEQ_CST); }
 */
 import "C"
 
@@ -124,3 +130,40 @@ func (s Scene) Invoke(periodNsec int64) {
 
 // Funct is the address of the cyclic function, in the form ExportFunct takes.
 func Funct() hal.CFunct { return hal.CFunct(unsafe.Pointer(C.rtft_check_fp)) }
+
+// Gate is a handle on a gate block (rtft_gate_t): a cyclic function that holds
+// its thread inside the cycle while held.
+type Gate struct{ p unsafe.Pointer }
+
+// NewGate allocates a gate, open, or returns a zero Gate when the allocation
+// failed.
+func NewGate() Gate { return Gate{p: hal.RTCalloc(uintptr(C.gate_size()))} }
+
+// Valid reports whether the gate holds an allocation.
+func (g Gate) Valid() bool { return g.p != nil }
+
+// Arg is the void* to hand ExportFunct.
+func (g Gate) Arg() unsafe.Pointer { return g.p }
+
+// Hold closes (true) or opens the gate: a call in progress, and every later
+// one, stays in the cycle until it is open.
+func (g Gate) Hold(hold bool) {
+	h := 0
+	if hold {
+		h = 1
+	}
+	C.gate_hold((*C.rtft_gate_t)(g.p), C.int(h))
+}
+
+// Entered is how many calls have started, Passed how many have run to the
+// end, Holding the number of the call held at the closed gate (0: none yet;
+// it stays set after the release).
+func (g Gate) Entered() int64 { return int64(C.gate_entered((*C.rtft_gate_t)(g.p))) }
+func (g Gate) Passed() int64  { return int64(C.gate_passed((*C.rtft_gate_t)(g.p))) }
+func (g Gate) Holding() int64 { return int64(C.gate_holding((*C.rtft_gate_t)(g.p))) }
+
+// Free releases the block; only past the cycle barrier.
+func (g Gate) Free() { hal.RTFree(g.p) }
+
+// GateFunct is the address of the gate function, in the form ExportFunct takes.
+func GateFunct() hal.CFunct { return hal.CFunct(unsafe.Pointer(C.rtft_gate_fp)) }

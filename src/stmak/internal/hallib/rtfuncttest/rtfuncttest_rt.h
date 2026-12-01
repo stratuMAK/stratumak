@@ -69,6 +69,24 @@ void rtft_check(void *arg, long period) STMAK_NONBLOCKING;
 // the address-taking inside the translation unit -Wfunction-effects checks.
 extern const stmak_hal_funct_t rtft_check_fp;
 
+// --- the gate: a thread that is late, not stopped ---------------------------
+//
+// rtft_gate holds its thread inside the cycle while `hold` is set, the way a
+// function that overruns on a loaded host holds it: the cycle barrier's test
+// keeps a thread busy for longer than any bound the barrier could have, and
+// the barrier has to wait it out. `entered` and `passed` count the calls that
+// started and the ones that ran to the end, `holding` is the number of the
+// call that saw the gate closed and is held (0: none yet). All of them are
+// sequentially consistent atomics: the test's verdict is which call has
+// finished when, so no store may pass a load here.
+typedef struct {
+    int  hold;
+    long entered, passed, holding;
+} rtft_gate_t;
+
+void rtft_gate(void *arg, long period) STMAK_NONBLOCKING;
+extern const stmak_hal_funct_t rtft_gate_fp;
+
 // --- init-time helpers (non-RT) --------------------------------------------
 //
 // They carve and fill the block Go allocated. Alignment is why the carving is

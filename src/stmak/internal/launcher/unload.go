@@ -4,6 +4,7 @@
 package launcher
 
 import (
+	"errors"
 	"fmt"
 	"syscall"
 
@@ -48,12 +49,13 @@ func (l *Launcher) UnloadModule(name string) error {
 		}
 	}
 
-	// Try cmod first, then gomod.
-	if err := l.unloadCModule(name); err == nil {
-		return nil
+	// Try cmod first, then gomod. ENOENT from either is "not one of mine";
+	// anything else is that module's unload failing, and is the answer.
+	if err := l.unloadCModule(name); !errors.Is(err, syscall.ENOENT) {
+		return err
 	}
-	if err := l.unloadGoModule(name); err == nil {
-		return nil
+	if err := l.unloadGoModule(name); !errors.Is(err, syscall.ENOENT) {
+		return err
 	}
 
 	return fmt.Errorf("module %q not found: %w", name, syscall.ENOENT)
@@ -148,15 +150,20 @@ func (l *Launcher) unloadCModule(name string) error {
 
 	// Step 2: Remove RT functions from threads. Skipped when HAL was never
 	// initialised — see unloadGoModule for why the guard is needed at all.
-	compID := l.halCompID(name)
-	if compID > 0 {
-		removed, _ := halcmd.DelFunctsByComp(compID)
-		if removed > 0 {
-			// Step 3: Wait for cycle barrier — nothing still executes the
-			// removed functions past this point.
-			if err := halcmd.WaitCycleAdvance(); err != nil {
-				l.logger.Warn("unload: cycle advance timeout", "module", name, "error", err)
-			}
+	// Step 3: DelFunctsByComp returns once nothing executes the removed
+	// functions any more (it waits for the cycle barrier: as long as a
+	// thread still runs, a late one is not a done one), so Destroy below may
+	// free what they use. A thread that hangs is reported, and waited on.
+	if compID := l.halCompID(name); compID > 0 {
+		if _, err := halcmd.DelFunctsByComp(compID); err != nil {
+			// Its functions may still run: it is not destroyed (its memory
+			// is leaked), it leaves the list, so shutdown does not stop it
+			// a second time, and its APIs go, so no request reaches a
+			// stopped module.
+			unregisterModuleAPIs(name)
+			l.logger.Error("unload: removing the functions failed, the module is stopped but not destroyed", "module", name, "error", err)
+			l.cModules = append(l.cModules[:idx], l.cModules[idx+1:]...)
+			return err
 		}
 	}
 
@@ -225,15 +232,20 @@ func (l *Launcher) unloadGoModule(name string) error {
 	}
 
 	// Step 2: Remove RT functions from threads.
-	compID := l.halCompID(name)
-	if compID > 0 {
-		removed, _ := halcmd.DelFunctsByComp(compID)
-		if removed > 0 {
-			// Step 3: Wait for cycle barrier — nothing still executes the
-			// removed functions past this point.
-			if err := halcmd.WaitCycleAdvance(); err != nil {
-				l.logger.Warn("unload: cycle advance timeout", "module", name, "error", err)
-			}
+	// Step 3: DelFunctsByComp returns once nothing executes the removed
+	// functions any more (it waits for the cycle barrier: as long as a
+	// thread still runs, a late one is not a done one), so Destroy below may
+	// free what they use. A thread that hangs is reported, and waited on.
+	if compID := l.halCompID(name); compID > 0 {
+		if _, err := halcmd.DelFunctsByComp(compID); err != nil {
+			// Its functions may still run: it is not destroyed (its memory
+			// is leaked), it leaves the list, so shutdown does not stop it
+			// a second time, and its APIs go, so no request reaches a
+			// stopped module.
+			unregisterModuleAPIs(name)
+			l.logger.Error("unload: removing the functions failed, the module is stopped but not destroyed", "module", name, "error", err)
+			l.goModules = append(l.goModules[:idx], l.goModules[idx+1:]...)
+			return err
 		}
 	}
 
