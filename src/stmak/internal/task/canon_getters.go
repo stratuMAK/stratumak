@@ -277,7 +277,7 @@ func (c *Canon) GetExternalToolSlot() (int32, error) {
 	if err != nil {
 		return -1, nil
 	}
-	return toolIdxFor(tis), nil
+	return c.toolIdxFor(tis), nil
 }
 
 // GetExternalSelectedToolSlot mirrors 2.9's GET_EXTERNAL_SELECTED_TOOL_SLOT
@@ -308,7 +308,7 @@ func (c *Canon) GetExternalToolTable(idx int32) (int32, int32, int32, [9]float64
 	if e, ok := c.pendingTool(idx); ok {
 		return 0, e.Toolno, e.Pocketno, toolOffsets(&e), e.Diameter, e.Frontangle, e.Backangle, e.Orientation, nil
 	}
-	retval, toolno, pocketno, offset, diameter, frontangle, backangle, orientation := getToolSlot(idx)
+	retval, toolno, pocketno, offset, diameter, frontangle, backangle, orientation := c.getToolSlot(idx)
 	return retval, toolno, pocketno, offset, diameter, frontangle, backangle, orientation, nil
 }
 
@@ -316,7 +316,7 @@ func (c *Canon) GetExternalToolTable(idx int32) (int32, int32, int32, [9]float64
 // and its carousel POCKET (what find_tool_pocket reports) — two different
 // numbers on a non-random toolchanger.
 func (c *Canon) GetToolByNumber(toolno int32) (int32, int32, int32, [9]float64, float64, float64, float64, int32, error) {
-	idx := toolIdxFor(toolno)
+	idx := c.toolIdxFor(toolno)
 	// Same pending-write precedence as GetExternalToolTable. The slot lookup
 	// still goes to the store: a pending write never changes which slot holds
 	// a tool number, only that slot's contents.
@@ -325,13 +325,14 @@ func (c *Canon) GetToolByNumber(toolno int32) (int32, int32, int32, [9]float64, 
 			return 0, idx, e.Pocketno, toolOffsets(&e), e.Diameter, e.Frontangle, e.Backangle, e.Orientation, nil
 		}
 	}
-	if idx < 0 || pkgTTClient == nil {
+	tt := c.task.ttClient
+	if idx < 0 || tt == nil {
 		// Missing or unresolvable tools report "not found" so the interp
 		// raises its tool-not-in-table error (classic G43 Hn on an unknown
 		// tool errors; it must not silently apply a zero offset).
 		return -1, 0, 0, [9]float64{}, 0, 0, 0, 0, nil
 	}
-	entry, err := pkgTTClient.GetTool(idx)
+	entry, err := tt.GetTool(idx)
 	if err != nil || entry.Toolno != toolno {
 		return -1, 0, 0, [9]float64{}, 0, 0, 0, 0, nil
 	}

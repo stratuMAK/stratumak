@@ -274,14 +274,12 @@ func runNGCViaInterpRec(t *testing.T, program string) *recordingMotion {
 		t.Fatalf("interp.Init: %v [%q]", err, interp.ErrorText(InterpError))
 	}
 	task.SetInterpreter(interp)
-	interp.RegisterAllMcodeSlots()
+	interp.RegisterAllMcodeSlots(task.canon)
 	if err := interp.Synch(); err != nil {
 		t.Fatalf("interp.Synch: %v", err)
 	}
 
 	task.StartSequencer()
-	setActiveCanon(task.canon)
-	defer clearActiveCanon()
 	if err := interp.Open(prog); err != nil {
 		t.Fatalf("interp.Open: %v", err)
 	}

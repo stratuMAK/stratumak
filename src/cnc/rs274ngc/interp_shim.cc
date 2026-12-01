@@ -52,8 +52,8 @@ void interp_shim_set_ini_accessor(interp_handle_t *h,
 // then reads back from #5399 is 0, because that is what the preview canon's
 // get_user_defined_result reports -- and a program that branches on it takes
 // its "simulation" path, which is exactly what a preview should show.
-static void shim_user_defined_noop(int num, double arg1, double arg2) {
-    (void)num; (void)arg1; (void)arg2;
+static void shim_user_defined_noop(void *ctx, int num, double arg1, double arg2) {
+    (void)ctx; (void)num; (void)arg1; (void)arg2;
 }
 
 int interp_shim_init(interp_handle_t *h) {

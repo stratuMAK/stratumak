@@ -634,3 +634,33 @@ func TestStartWithoutPersistInstance(t *testing.T) {
 		t.Error("Start with an unknown persist instance succeeded, want an error")
 	}
 }
+
+// TestSpindleStampsStrictlyIncrease: the session spindle slot's stamp is the
+// compare-and-set baseline of its writes, so every accepted write gets a new
+// one -- two writes in one clock tick included, and after the slot's reset --
+// and a caller holding an earlier stamp is refused.
+func TestSpindleStampsStrictlyIncrease(t *testing.T) {
+	dir := t.TempDir()
+	pathres.SetDefaultForTest(t, dir)
+	m := newBoundTooltable(t, dir)
+	if err := m.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	var stamps []int64
+	for i := range 50 {
+		if _, err := m.PutTool(0, gmitooltable.ToolEntry{Toolno: int32(i + 1)}); err != nil {
+			t.Fatalf("PutTool: %v", err)
+		}
+		e, err := m.GetTool(0)
+		if err != nil {
+			t.Fatalf("GetTool: %v", err)
+		}
+		if n := len(stamps); n > 0 && e.Updated <= stamps[n-1] {
+			t.Fatalf("write %d stamped %d, not above the previous %d", i, e.Updated, stamps[n-1])
+		}
+		stamps = append(stamps, e.Updated)
+	}
+	if _, err := m.PutTool(0, gmitooltable.ToolEntry{Toolno: 99, Updated: stamps[len(stamps)-2]}); err == nil {
+		t.Error("a write on a stale stamp was accepted")
+	}
+}

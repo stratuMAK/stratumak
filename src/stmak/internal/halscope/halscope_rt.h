@@ -85,6 +85,12 @@ typedef struct {
     uint8_t     *data;          /* header (16 bytes) + doubles */
     int          capacity;      /* allocated size in bytes */
     atomic_int   readers;       /* refcount for safe borrowing */
+    /* The completed capture this buffer holds: written by RT while it owns
+     * the buffer, before the buffer is published in `done`; read by a
+     * borrower only (see halscope_t.done) -- RT never writes a buffer that
+     * is published or borrowed. */
+    int          len;           /* byte length: header + data */
+    int          ring_start;    /* first valid sample, in doubles */
 } halscope_output_buf_t;
 
 /* Main halscope instance — shared between RT C code and Go.
@@ -131,11 +137,23 @@ typedef struct {
     /* Triple buffer [shared via atomics] */
     halscope_output_buf_t bufs[HALSCOPE_NUM_BUFFERS];
     int              write_buf;     /* index RT is writing to [RT] */
-    atomic_int       done_buf;      /* index of last completed capture (-1 = none) */
-    atomic_uint      done_gen;      /* incremented on each capture completion */
-    int              done_len;      /* byte length of last completed buffer [RT-write, Go-read after done_buf] */
-    int              done_ring_start; /* ring_start at completion [RT-write, Go-read after done_buf] */
+    /* The last completed capture: buffer index and generation in one word,
+     * gen << 2 | buf (0 = none yet; HALSCOPE_DONE_BUF/GEN), so a reader never
+     * pairs one capture's buffer with another's generation.  Stored by RT
+     * after the buffer's len/ring_start.  A reader borrows the buffer it
+     * names (readers++) and loads `done` again: unchanged, RT has not picked
+     * that buffer since and will not while it is borrowed (pick_write_buf
+     * reads `done`, then readers).  That is a store->load handshake on both
+     * sides, so all of these accesses are sequentially consistent. */
+    atomic_uint      done;
+    unsigned         done_gen;      /* generation of the last capture [RT
+                                     * only; readers use HALSCOPE_DONE_GEN] */
 } halscope_t;
+
+_Static_assert(HALSCOPE_NUM_BUFFERS <= 4, "the done word packs the buffer index into 2 bits");
+
+#define HALSCOPE_DONE_BUF(d) ((d) ? (int)((d) & 3u) : -1)
+#define HALSCOPE_DONE_GEN(d) ((d) >> 2)
 
 /* --- RT function prototype --- */
 

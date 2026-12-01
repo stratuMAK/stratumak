@@ -1502,10 +1502,6 @@ func (t *Task) finishMDI(gen uint64) {
 		// something (motion or another queue-buster, which always leaves
 		// call_level > 0), drain it via mdiDoneCmd and re-enter.
 		for t.interp.CallLevel() > 0 {
-			// The continuation fires canon callbacks (the sub's queued moves,
-			// probes, M-codes); point them at this task's canon, as executeMDI
-			// and runProgram do before driving the interpreter.
-			setActiveCanon(t.canon)
 			before := t.canon.enqueued()
 			_, err := t.interp.Execute()
 			if err == nil {
@@ -1613,9 +1609,6 @@ func (t *Task) executeMDI(command string) error {
 	t.setInterpState(InterpReading)
 
 	interp := t.interp
-
-	// Set active canon for M-code callbacks (no ctx parameter).
-	setActiveCanon(t.canon)
 
 	// Sync canon endpoint from actual machine position before interp synch,
 	// matching C canon's GET_EXTERNAL_POSITION which reads from STAT.
@@ -1847,7 +1840,6 @@ func (t *Task) runStartupCode() {
 		return
 	}
 	interp := t.interp
-	setActiveCanon(t.canon)
 	t.logger.Info("running startup code", "code", t.startupCode)
 	rc, err := interp.ExecuteString(t.startupCode)
 	for err == nil && rc == InterpExecuteFinish {
@@ -1879,10 +1871,6 @@ func (t *Task) runProgram(interp Interpreter, startLine int32, runDone chan stru
 		// interpreter, so interp.Close/Reset is now safe (waitRunProgramDone).
 		close(runDone)
 	}()
-
-	// Set active canon for M-code callbacks (no ctx parameter).
-	setActiveCanon(t.canon)
-	defer clearActiveCanon()
 
 	// A fresh run must not inherit the previous run's M1xx handler result: the
 	// interpreter stores it into #5399 whenever a user-defined M-code appears

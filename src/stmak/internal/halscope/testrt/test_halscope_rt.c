@@ -94,7 +94,7 @@ static void tick_n(halscope_t *s, int n)
 /* Read the output header from the done buffer */
 static halscope_sample_header_t read_done_header(halscope_t *s)
 {
-    int db = atomic_load(&s->done_buf);
+    int db = HALSCOPE_DONE_BUF(atomic_load(&s->done));
     halscope_sample_header_t hdr;
     memcpy(&hdr, s->bufs[db].data, sizeof(hdr));
     return hdr;
@@ -103,7 +103,7 @@ static halscope_sample_header_t read_done_header(halscope_t *s)
 /* Get a pointer to the linearized sample data in the done buffer. */
 static double *done_data_ptr(halscope_t *s)
 {
-    int db = atomic_load(&s->done_buf);
+    int db = HALSCOPE_DONE_BUF(atomic_load(&s->done));
     return (double *)(s->bufs[db].data + sizeof(halscope_sample_header_t));
 }
 
@@ -111,11 +111,11 @@ static double *done_data_ptr(halscope_t *s)
  * array of doubles, caller must free.  Sets *out_count to number of doubles. */
 static double *linearize_done(halscope_t *s, int *out_count)
 {
-    int db = atomic_load(&s->done_buf);
-    int total_len = s->done_len;
+    int db = HALSCOPE_DONE_BUF(atomic_load(&s->done));
+    int total_len = s->bufs[db].len;
     int hdr_size = (int)sizeof(halscope_sample_header_t);
     int data_bytes = total_len - hdr_size;
-    int ring_start_bytes = s->done_ring_start * (int)sizeof(double);
+    int ring_start_bytes = s->bufs[db].ring_start * (int)sizeof(double);
 
     double *result = malloc(data_bytes);
     uint8_t *src = s->bufs[db].data + hdr_size;
@@ -140,7 +140,7 @@ TEST idle_after_alloc(void)
 {
     halscope_t *s = make_scope(100);
     ASSERT_EQ(HALSCOPE_ST_IDLE, s->state);
-    ASSERT_EQ(-1, atomic_load(&s->done_buf));
+    ASSERT_EQ(-1, HALSCOPE_DONE_BUF(atomic_load(&s->done)));
     ASSERT_EQ(100, s->num_samples);
     ASSERT_EQ(100, s->rec_len);
     ASSERT_EQ(50, s->pre_trig);
@@ -236,8 +236,8 @@ TEST full_cycle_auto_trigger(void)
     ASSERT_EQ(HALSCOPE_ST_DONE, s->state);
 
     /* Verify done buffer */
-    ASSERT(atomic_load(&s->done_buf) >= 0);
-    ASSERT_EQ(1, (int)atomic_load(&s->done_gen));
+    ASSERT(HALSCOPE_DONE_BUF(atomic_load(&s->done)) >= 0);
+    ASSERT_EQ(1, (int)HALSCOPE_DONE_GEN(atomic_load(&s->done)));
 
     halscope_sample_header_t hdr = read_done_header(s);
     ASSERT_EQ(10, (int)hdr.sample_count);
@@ -290,7 +290,7 @@ TEST continuous_rearms_after_done(void)
     tick(s);         /* → POST_TRIG (samples=3) */
     tick_n(s, 2);    /* 2 more → samples=5 → DONE */
     ASSERT_EQ(HALSCOPE_ST_DONE, s->state);
-    ASSERT_EQ(1, (int)atomic_load(&s->done_gen));
+    ASSERT_EQ(1, (int)HALSCOPE_DONE_GEN(atomic_load(&s->done)));
 
     /* Next tick: DONE + continuous → INIT */
     tick(s);
@@ -306,7 +306,7 @@ TEST continuous_rearms_after_done(void)
     tick(s);
     tick_n(s, 2);
     ASSERT_EQ(HALSCOPE_ST_DONE, s->state);
-    ASSERT_EQ(2, (int)atomic_load(&s->done_gen));
+    ASSERT_EQ(2, (int)HALSCOPE_DONE_GEN(atomic_load(&s->done)));
 
     halscope_free(s);
     PASS();
@@ -337,7 +337,7 @@ TEST continuous_off_stays_done(void)
     /* Should stay in DONE */
     tick_n(s, 10);
     ASSERT_EQ(HALSCOPE_ST_DONE, s->state);
-    ASSERT_EQ(1, (int)atomic_load(&s->done_gen));
+    ASSERT_EQ(1, (int)HALSCOPE_DONE_GEN(atomic_load(&s->done)));
 
     halscope_free(s);
     PASS();
@@ -888,7 +888,7 @@ TEST generation_increments(void)
     s->rec_len = 5;
     s->pre_trig = 2;
 
-    ASSERT_EQ(0, (int)atomic_load(&s->done_gen));
+    ASSERT_EQ(0, (int)HALSCOPE_DONE_GEN(atomic_load(&s->done)));
 
     /* First capture */
     s->state = HALSCOPE_ST_INIT;
@@ -898,7 +898,7 @@ TEST generation_increments(void)
     tick(s);         /* → POST_TRIG (samples=3) */
     tick_n(s, 2);    /* 2 more → samples=5 → DONE */
     ASSERT_EQ(HALSCOPE_ST_DONE, s->state);
-    ASSERT_EQ(1, (int)atomic_load(&s->done_gen));
+    ASSERT_EQ(1, (int)HALSCOPE_DONE_GEN(atomic_load(&s->done)));
 
     /* Second capture */
     s->state = HALSCOPE_ST_INIT;
@@ -908,7 +908,7 @@ TEST generation_increments(void)
     tick(s);
     tick_n(s, 2);
     ASSERT_EQ(HALSCOPE_ST_DONE, s->state);
-    ASSERT_EQ(2, (int)atomic_load(&s->done_gen));
+    ASSERT_EQ(2, (int)HALSCOPE_DONE_GEN(atomic_load(&s->done)));
 
     halscope_free(s);
     PASS();

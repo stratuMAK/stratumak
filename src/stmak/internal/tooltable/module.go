@@ -73,6 +73,23 @@ type module struct {
 	// persist (startup restores toolInSpindle from it) — and this field is
 	// unused. Guarded by mu; Idx/Updated are kept meaningful in place.
 	spindleMem tooltable.ToolEntry
+	// spindleStamp is the last stamp handed to spindleMem; it survives the
+	// slot's reset (ensureSpindleSlot), so no later write repeats a stamp a
+	// caller may still hold. Guarded by mu.
+	spindleStamp int64
+}
+
+// nextSpindleStamp is the Updated stamp of an accepted spindleMem write:
+// wall-clock nanoseconds, but always above every earlier one. The stamp is the
+// compare-and-set baseline, so two writes in one clock tick, or across a
+// clock step backwards, must not share it. Caller holds mu.
+func (m *module) nextSpindleStamp() int64 {
+	now := time.Now().UnixNano()
+	if now <= m.spindleStamp {
+		now = m.spindleStamp + 1
+	}
+	m.spindleStamp = now
+	return now
 }
 
 // newTooltable builds a store from the "load tooltable <name> k=v ..." line:
@@ -407,7 +424,7 @@ func (m *module) PutTool(idx int32, entry tooltable.ToolEntry) (tooltable.PutToo
 				idx, m.spindleMem.Updated, entry.Updated)
 		}
 		entry.Idx = SpindleIdx
-		entry.Updated = time.Now().UnixNano()
+		entry.Updated = m.nextSpindleStamp()
 		m.spindleMem = entry
 		return tooltable.PutToolResult{Ok: true, Index: idx}, nil
 	}
