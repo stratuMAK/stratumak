@@ -52,12 +52,16 @@ type fakeMotion struct {
 
 	// held keeps every dispatched move in flight until release(): for the
 	// cases that act in the middle of a move (an estop, a station clearing),
-	// the window then stays open however late the test goroutine gets to act,
-	// instead of closing after a number of cycles it may sleep through.
+	// the window then stays open for as many cycles as the case takes to get
+	// there, instead of closing after a fixed number of them.
 	// holdWhen engages the hold from the control goroutine itself, at the
 	// first move dispatched while it reports true.
 	held     bool
 	holdWhen func() bool
+
+	// clock, when set, is the servo time of the cycle the cycle function
+	// last ran: what a dispatched move is stamped with.
+	clock func() time.Duration
 
 	// inflight are the ids of the dispatched moves not yet done, oldest
 	// first; status Id is the oldest's (the one running), the last one's
@@ -106,9 +110,10 @@ type moveCall struct {
 	turn     int32
 	id       int32
 	termCond int32
-	// at is when the module issued the move, for the cases that measure a
-	// dwell against the wall-clock settle time it is configured in.
-	at time.Time
+	// at is the servo time of the cycle that dispatched the move
+	// (fakeMotion.clock), for the cases that order it against the sim's
+	// feedback.
+	at time.Duration
 }
 
 type termCall struct {
@@ -308,7 +313,9 @@ func (f *fakeMotion) dispatch(mc moveCall) {
 	if n := len(f.termConds); n > 0 {
 		mc.termCond = f.termConds[n-1].cond
 	}
-	mc.at = time.Now()
+	if f.clock != nil {
+		mc.at = f.clock()
+	}
 	f.moves = append(f.moves, mc)
 	if f.onMove != nil {
 		f.onMove(mc)
@@ -573,18 +580,62 @@ type machineFixture struct {
 	mark uint32
 	// feed is the fake mot provider the leg feed goes to (attachFeed).
 	feed *dztest.FakeMot
+	// ls takes turns with the loop (driveRT); nil with fixtureOpts.servo.
+	ls *lockstep
 }
 
-// driveRT stands in for the servo thread: the control loop runs the module's
-// cycle function itself while it waits (rtIO.runRT), one servo cycle per
-// pollInterval, the tick hook already installed (the sim) stepping right
-// before each run -- the hardware answers, the function samples. It runs once
-// now, so startControl finds a first frame. Call it after the sim is hooked
-// and before startControl.
-func driveRT(m *pnptaskModule) {
+// lockstep makes the control loop and the test take turns, one servo cycle at
+// a time. The loop is the servo thread here (rtIO.runRT): every run of the
+// cycle function waits until the test grants it, and the loop says it is
+// parked -- done with everything the previous cycle brought, waiting for the
+// next -- before it waits. The test reads and writes only while the loop is
+// parked, so what it sees is fixed by the cycles it granted, not by how the
+// scheduler ran two goroutines: a case passes or fails the same way on an
+// idle laptop and on a CI runner compiling a hundred packages beside it. The
+// channel handoffs order every write of one side before every read of the
+// other, so the world model, the sim and the pins need no further locking
+// between the two.
+//
+// Time in a case is servo time, 1 ms per granted cycle. Wall time is left
+// only as the guard that names a loop that never comes back (lockstepHang).
+type lockstep struct {
+	t     *testing.T
+	idle  chan struct{} // the loop, parked, offers its next cycle
+	grant chan struct{} // the test grants it
+	done  <-chan struct{}
+	// parked: the loop's offer has been taken and the cycle not yet granted.
+	parked bool
+}
+
+// lockstepHang bounds the wall time the loop may take to come back to its
+// next cycle. It is a hang guard: a cycle and the loop's work on it take
+// microseconds, and a passing case never spends any of it.
+const lockstepHang = 60 * time.Second
+
+// driveRT installs the lockstep: the tick hook already installed (the sim)
+// steps right before each run -- the hardware answers, the function samples.
+// It runs the function once now, so startControl finds a first frame. Call it
+// after the sim is hooked and before startControl, and attach the loop with
+// lockstep.started after.
+//
+// Once the loop is told to stop, its runs no longer wait for a grant: the
+// shutdown runs to its end (park, the last commit) whatever the test does.
+func driveRT(t *testing.T, m *pnptaskModule) *lockstep {
 	inner := m.tickHook
 	m.tickHook = nil
+	l := &lockstep{t: t, idle: make(chan struct{}), grant: make(chan struct{})}
 	m.rt.runRT = func() {
+		// m.ctl is set before the loop goroutine starts, and only the loop
+		// runs this.
+		stop := m.ctl.stop
+		select {
+		case l.idle <- struct{}{}:
+			select {
+			case <-l.grant:
+			case <-stop:
+			}
+		case <-stop:
+		}
 		if inner != nil {
 			inner()
 		}
@@ -592,6 +643,55 @@ func driveRT(m *pnptaskModule) {
 	}
 	m.rt.wakeEveryCycle = true
 	m.rt.invoke()
+	return l
+}
+
+// runByHand is for the cases that call the control's methods on the test
+// goroutine, without a loop goroutine: every wait runs the cycle function
+// itself, back to back. One goroutine, so nothing to take turns with. It runs
+// the function once now, for a first frame.
+func runByHand(m *pnptaskModule) {
+	m.rt.runRT = m.rt.invoke
+	m.rt.wakeEveryCycle = true
+	m.rt.invoke()
+}
+
+// started attaches the running loop and waits until it is parked.
+func (l *lockstep) started(m *pnptaskModule) {
+	l.t.Helper()
+	l.done = m.ctl.done
+	l.park()
+}
+
+// park waits until the loop has done its work and offers the next cycle. A
+// loop that has ended offers none, and there is nothing left to wait for.
+func (l *lockstep) park() {
+	l.t.Helper()
+	if l.parked {
+		return
+	}
+	hang := time.NewTimer(lockstepHang)
+	defer hang.Stop()
+	select {
+	case <-l.idle:
+		l.parked = true
+	case <-l.done:
+	case <-hang.C:
+		l.t.Fatalf("the control loop did not come back to its next cycle within %v", lockstepHang)
+	}
+}
+
+// step grants the loop one servo cycle and waits until it has acted on it.
+func (l *lockstep) step() {
+	l.t.Helper()
+	l.park()
+	select {
+	case l.grant <- struct{}{}:
+	case <-l.done:
+		l.t.Fatal("a cycle asked of a control loop that has ended")
+	}
+	l.parked = false
+	l.park()
 }
 
 // attachFeed gives the fixture's cycle function the fake mot provider with its
@@ -637,38 +737,23 @@ func replayFed(t *testing.T, fm *dztest.FakeMot, mot *fakeMotion) {
 	}
 }
 
-// servoThread runs the module's cycle function once a millisecond on a
-// goroutine of its own until the test ends (after the loop has stopped: the
-// cleanups run last-registered first).
-func servoThread(t *testing.T, m *pnptaskModule) {
-	stop, done := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(done)
-		tk := time.NewTicker(time.Millisecond)
-		defer tk.Stop()
-		for {
-			select {
-			case <-stop:
-				return
-			case <-tk.C:
-				m.rt.invoke()
-			}
-		}
-	}()
+// servoThread leaves the loop on the doorbell, as in production: it sleeps in
+// bell.Wait until the cycle function rings, instead of running the function
+// itself. The test is the servo thread (machineFixture.invoke), so how many
+// cycles pass is up to the case; no wall-clock stall may count the function as
+// gone while the test is between two runs.
+func servoThread(m *pnptaskModule) {
+	m.timing.rtStall = time.Hour
 	m.rt.invoke() // a first frame for startControl
-	t.Cleanup(func() { close(stop); <-done })
 }
 
-// servo waits until d of servo time has passed in the cycle function (1 ms per
-// run in the tests), and the loop has acted on a frame after it.
+// servo lets d of servo time pass (1 ms per cycle), the loop acting on every
+// cycle of it.
 func (f *machineFixture) servo(d time.Duration) {
 	f.t.Helper()
-	c0 := uint32(f.get("cycle"))
-	n := uint32(d / time.Millisecond)
-	f.eventually(fmt.Sprintf("%v of servo time", d), func() bool {
-		return uint32(f.get("cycle"))-c0 >= n
-	})
-	f.sampled()
+	for n := int(d / time.Millisecond); n > 0; n-- {
+		f.step()
+	}
 }
 
 // jogIniSection gives the axes a max velocity, so the clamp has something to
@@ -727,9 +812,9 @@ type fixtureOpts struct {
 	// simulate attaches the simulated gripper/fixture without arming anything
 	// (job fixtures always have it).
 	simulate bool
-	// servo runs the cycle function on a goroutine of its own, once a
-	// millisecond, as the servo thread would: the loop waits on the doorbell
-	// as in production, instead of running the function itself (driveRT).
+	// servo leaves the loop on the doorbell as in production, the test
+	// running the cycle function (servoThread, invoke), instead of the
+	// lockstep (driveRT). The waiting helpers need the lockstep.
 	servo bool
 }
 
@@ -749,6 +834,7 @@ func newMachineFixtureOpts(t *testing.T, o fixtureOpts) *machineFixture {
 	}
 
 	mot := newFakeMotion(m.cfg.NumJoints)
+	mot.clock = func() time.Duration { return time.Duration(m.rt.bell.Cycle()) * time.Millisecond }
 	m.mc, m.ms = mot, mot
 	feed := attachFeed(t, m, mot)
 	if o.prep != nil {
@@ -758,8 +844,9 @@ func newMachineFixtureOpts(t *testing.T, o fixtureOpts) *machineFixture {
 	if o.simulate || o.sim != nil {
 		sim = newMachineSim(m, o.sim)
 	}
+	var ls *lockstep
 	if o.servo {
-		servoThread(t, m)
+		servoThread(m)
 	} else {
 		// The fake motion stack counts servo cycles too (fakeMotion.cycle),
 		// ahead of whatever the fixture already simulates.
@@ -770,13 +857,33 @@ func newMachineFixtureOpts(t *testing.T, o fixtureOpts) *machineFixture {
 				sim()
 			}
 		}
-		driveRT(m)
+		ls = driveRT(t, m)
 	}
 	if err := m.startControl(); err != nil {
 		t.Fatalf("startControl: %v", err)
 	}
 	t.Cleanup(m.Stop)
-	return &machineFixture{t: t, m: m, mot: mot, feed: feed, name: name, sim: sim}
+	if ls != nil {
+		ls.started(m)
+	}
+	return &machineFixture{t: t, m: m, mot: mot, feed: feed, name: name, sim: sim, ls: ls}
+}
+
+// step grants the loop one servo cycle and returns once it has acted on it.
+func (f *machineFixture) step() {
+	f.t.Helper()
+	if f.ls == nil {
+		f.t.Fatal("step needs the lockstep (not fixtureOpts.servo)")
+	}
+	f.ls.step()
+}
+
+// invoke runs the cycle function n times, as the servo thread would
+// (fixtureOpts.servo).
+func (f *machineFixture) invoke(n int) {
+	for i := 0; i < n; i++ {
+		f.m.rt.invoke()
+	}
 }
 
 // setBit and setFloat write an input pin the way halcmd setp would: the pins
@@ -787,9 +894,8 @@ func (f *machineFixture) setBit(pin *hal.Pin[bool], v bool) { pin.Set(v) }
 
 func (f *machineFixture) setFloat(pin *hal.Pin[float64], v float64) { pin.Set(v) }
 
-// cycles waits until the control loop has run n more cycles, each one on a
-// sample taken after the previous: the loop's own time, which a descheduled
-// test goroutine cannot shorten the way it shortens a sleep.
+// cycles lets the control loop act on n more samples, each one taken after
+// the previous.
 func (f *machineFixture) cycles(n uint32) {
 	f.t.Helper()
 	for i := uint32(0); i < n; i++ {
@@ -858,39 +964,33 @@ func (f *machineFixture) get(pin string) float64 {
 
 func (f *machineFixture) bit(pin string) bool { return f.get(pin) != 0 }
 
-// eventuallyDeadline bounds a wait for something that is supposed to happen.
-//
-// It is deliberately far longer than any of these waits should take: it is a
-// safety net that turns a hung case into a named failure, not a performance
-// assertion, and a passing case never spends any of it — the poll below returns
-// the moment the condition holds. Sizing it tightly instead was a steady source
-// of false failures, because what these cases wait on is a 1 ms control loop
-// running on a general-purpose scheduler: a busy machine (a parallel `go test
-// ./...`, which compiles a hundred other packages while this one runs, is
-// enough) stretches a job well past a second without anything being wrong with
-// it. Go's own -timeout is the backstop for a case that really is stuck.
-const eventuallyDeadline = 20 * time.Second
+// eventuallyCycles bounds a wait for something that is supposed to happen, in
+// servo cycles: 60 s of servo time. Far beyond anything a case waits for --
+// it turns a case that never gets there into a named failure -- and cheap to
+// run out: a granted cycle costs microseconds, whatever the host is doing.
+const eventuallyCycles = 60000
 
-// eventually polls cond at the loop rate until it holds or the deadline passes.
-// The control loop runs on its own goroutine, so every assertion about what it
-// did is a race unless it is given time to run.
+// eventually grants the loop one cycle at a time until cond holds. cond is
+// checked with the loop parked, so it sees one consistent state: the first
+// cycle at which it holds, the same on every run.
 func (f *machineFixture) eventually(what string, cond func() bool) {
 	f.t.Helper()
-	deadline := time.Now().Add(eventuallyDeadline)
-	for time.Now().Before(deadline) {
+	for i := 0; i < eventuallyCycles; i++ {
 		if cond() {
 			return
 		}
-		time.Sleep(pollInterval)
+		f.step()
 	}
-	f.t.Fatalf("timed out waiting for %s", what)
+	if cond() {
+		return
+	}
+	f.t.Fatalf("%s: not within %d servo cycles", what, eventuallyCycles)
 }
 
 // waitRestored waits for a manual close over a retained record to be judged
 // material (§8.1): the record comes back, and the holds/origin-id pins publish
-// it. Waiting on that rather than sleeping out the settle window is what keeps
-// these cases honest — the judgement is a deadline in servo time, so no
-// wall-clock sleep covers it reliably on a machine that deschedules the loop.
+// it. Waiting on that rather than counting out the settle window is what keeps
+// these cases independent of the window's exact length.
 func (f *machineFixture) waitRestored(pk int, station uint32) {
 	f.t.Helper()
 	holds, origin := fmt.Sprintf("picker.%d.holds", pk), fmt.Sprintf("picker.%d.origin-id", pk)
@@ -918,8 +1018,10 @@ func (f *machineFixture) waitDropped(pk int) {
 	}
 }
 
-// consistently gives the loop a handful of cycles and then checks cond — for
-// the assertions that something did NOT happen.
+// consistently checks cond on each of 20 samples -- for the assertions that
+// something did NOT happen. What it proves is that much: the same 20 samples
+// on every run. Whether 20 is long enough for the thing to have happened is
+// the case's to argue.
 func (f *machineFixture) consistently(what string, cond func() bool) {
 	f.t.Helper()
 	for i := 0; i < 20; i++ {
@@ -1307,12 +1409,13 @@ func TestHeldInputsAtStartupAreNotEdges(t *testing.T) {
 	m.pins.autoEnable.Set(false)
 	m.pins.pickers[0].manualClose.Set(true)
 
-	driveRT(m)
+	ls := driveRT(t, m)
 	if err := m.startControl(); err != nil {
 		t.Fatalf("startControl: %v", err)
 	}
 	t.Cleanup(m.Stop)
-	f := &machineFixture{t: t, m: m, mot: mot, name: name}
+	ls.started(m)
+	f := &machineFixture{t: t, m: m, mot: mot, name: name, ls: ls}
 
 	// machine-on's boot edge is wanted...
 	f.eventually("machine on from the held level", func() bool { return f.bit("machine-is-on") })
@@ -1506,7 +1609,7 @@ func TestEnsureHomed(t *testing.T) {
 	// enable sequence.
 	m.pins.machineOn.Set(true)
 
-	driveRT(m)
+	runByHand(m)
 	c := newControl(m)
 	c.seenChange = m.rt.bell.Change()
 	c.sample()
@@ -1802,25 +1905,70 @@ func TestDeadzoneFreePins(t *testing.T) {
 
 // TestLoopSleepsUntilAChange (PNPTASK_RT_BOUNDARY.md §6.1): with the cycle
 // function on its own thread the loop sleeps while nothing it acts on
-// changes -- waking only for its idle wake -- and wakes within a few servo
-// cycles of an input change.
+// changes -- waking only for its idle wake -- and wakes for an input change
+// in the cycle that sees it.
+//
+// The test is the servo thread, one cycle at a time, and waits after every
+// ring until the loop is back on the doorbell (beforeWait): what is counted is
+// rings and wakes per servo cycle, the same on every run.
 func TestLoopSleepsUntilAChange(t *testing.T) {
-	f := newMachineFixtureOpts(t, fixtureOpts{servo: true})
-	f.sampled()
-	time.Sleep(50 * time.Millisecond)
+	asleep := make(chan struct{})
+	f := newMachineFixtureOpts(t, fixtureOpts{servo: true, prep: func(_ *testing.T, m *pnptaskModule) {
+		m.rt.beforeWait = func() {
+			select { // m.ctl is set before the loop goroutine starts
+			case asleep <- struct{}{}:
+			case <-m.ctl.stop:
+			}
+		}
+	}})
+	sleeping := func() {
+		t.Helper()
+		select {
+		case <-asleep:
+		case <-time.After(lockstepHang):
+			t.Fatal("the loop never went back to sleep on the doorbell")
+		}
+	}
+	bell := f.m.rt.bell
+	// cycle runs one servo cycle and, if it rang, waits for the loop to act
+	// on it and sleep again. It reports whether it rang.
+	cycle := func() bool {
+		t.Helper()
+		ch := bell.Change()
+		f.invoke(1)
+		if bell.Change() == ch {
+			return false
+		}
+		sleeping()
+		return true
+	}
+	sleeping()
 
-	n0 := f.m.wakes.Load()
-	time.Sleep(350 * time.Millisecond)
-	if n := f.m.wakes.Load() - n0; n > 6 {
-		t.Errorf("%d wakes in 350 ms with nothing changing, want the idle wake only (about 4)", n)
+	// Nothing changes for 350 cycles: the function rings only for the idle
+	// wake, every idleWake of servo time, and the loop wakes once per ring.
+	const quiet = 350
+	w0, rings := f.m.wakes.Load(), uint32(0)
+	for i := 0; i < quiet; i++ {
+		if cycle() {
+			rings++
+		}
+	}
+	if want := uint32(quiet/(idleWake/time.Millisecond)) + 1; rings > want {
+		t.Errorf("%d rings in %d cycles with nothing changing, want the idle wake's only (at most %d)", rings, quiet, want)
+	}
+	if wakes := f.m.wakes.Load() - w0; wakes != rings {
+		t.Errorf("%d wakes for %d rings, want one per ring", wakes, rings)
 	}
 
-	n0 = f.m.wakes.Load()
-	start := time.Now()
+	// An input changes: the cycle that sees it rings, and the loop wakes for
+	// it with no further cycle.
+	w0 = f.m.wakes.Load()
 	f.setBit(f.m.pins.waitAbort, true)
-	f.eventually("a wake for the input change", func() bool { return f.m.wakes.Load() != n0 })
-	if d := time.Since(start); d > 50*time.Millisecond {
-		t.Errorf("woke %v after the input changed, want within a few servo cycles", d)
+	if !cycle() {
+		t.Fatal("the cycle that saw the input change did not ring")
+	}
+	if wakes := f.m.wakes.Load() - w0; wakes != 1 {
+		t.Errorf("%d wakes for the input change, want 1", wakes)
 	}
 }
 
@@ -1882,7 +2030,6 @@ func loopByHand(t *testing.T, limit int) (*pnptaskModule, *control, *fakeMotion)
 	mot := newFakeMotion(m.cfg.NumJoints)
 	m.ms = mot
 	m.mc = committedMotion{motionControl: mot, rt: m.rt}
-	m.timing.testCycle = 0 // the cycles run back to back: there is no loop goroutine to pace
 
 	m.rt.invoke()
 	c := newControl(m)
@@ -2146,8 +2293,8 @@ func (e *enableAt) Enable() error {
 
 // TestFirstStepIsDueAtOnce: the loop's first step -- machine-on's boot edge --
 // waits for no change and not for the idle wake. The loop runs the cycle
-// function itself here and wakes on its rings only, so the cycle of the
-// enable is exact.
+// function itself here (lockstep) and wakes on its rings only, so the cycle of
+// the enable is exact.
 func TestFirstStepIsDueAtOnce(t *testing.T) {
 	setupPaths(t)
 	m := mustLoadModule(t, trajSection+machineIniAxes+pnptaskSection+stationSections, testInstanceName(t))
@@ -2155,20 +2302,16 @@ func TestFirstStepIsDueAtOnce(t *testing.T) {
 	at := &enableAt{motionControl: mot, rt: m.rt}
 	m.mc, m.ms = at, mot
 	m.pins.machineOn.Set(true)
-	m.rt.runRT = m.rt.invoke
-	m.rt.invoke()
+	ls := driveRT(t, m)
+	m.rt.wakeEveryCycle = false // rings only, as on the machine
 	if err := m.startControl(); err != nil {
 		t.Fatalf("startControl: %v", err)
 	}
 	t.Cleanup(m.Stop)
+	ls.started(m)
+	f := &machineFixture{t: t, m: m, mot: mot, ls: ls}
 
-	deadline := time.Now().Add(eventuallyDeadline)
-	for at.cycle.Load() == 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("the boot edge never enabled the machine")
-		}
-		time.Sleep(time.Millisecond)
-	}
+	f.eventually("the boot edge to enable the machine", func() bool { return at.cycle.Load() != 0 })
 	if n := at.cycle.Load(); n > 10 {
 		t.Errorf("the boot enable came in servo cycle %d, want the loop's first step", n)
 	}

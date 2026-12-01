@@ -40,10 +40,16 @@ type machineSim struct {
 	// opened again between the swap and the place.
 	lastRelease  []bool
 	releaseRises []int
+	// now is the servo time of the cycle about to run: step runs right
+	// before each run of the cycle function, 1 ms per run. The stamps below
+	// compare with the module's servo time and with the fake motion's
+	// (fakeMotion.clock).
+	now time.Duration
 	// releasedAt is when each station's released feedback last went high.
-	releasedAt []time.Time
-	// closedAt is when each picker's close command was last seen rising.
-	closedAt []time.Time
+	releasedAt []time.Duration
+	// closedAt is when each picker's close command was last seen rising, 0 if
+	// it never has.
+	closedAt []time.Duration
 
 	// missesLeft makes the next N close commands report "closed onto nothing",
 	// which is how an empty tray slot presents itself (§5.2).
@@ -61,10 +67,6 @@ type machineSim struct {
 	// cycles later (0: in the same cycle).
 	fixtureLag int
 	lagLeft    []int
-
-	// pending runs at the start of the next cycle, on the control goroutine
-	// (see inLoop).
-	pending []func()
 
 	// onBusyFall runs in the first cycle that finds busy low after it was
 	// high, before that cycle publishes anything: the pins as a PLC reading
@@ -85,9 +87,9 @@ func newMachineSim(m *pnptaskModule, prep func(*machineSim)) *machineSim {
 		gripMiss:     make([]bool, n),
 		lastRelease:  make([]bool, len(m.pins.procs)),
 		releaseRises: make([]int, len(m.pins.procs)),
-		releasedAt:   make([]time.Time, len(m.pins.procs)),
+		releasedAt:   make([]time.Duration, len(m.pins.procs)),
 		lagLeft:      make([]int, len(m.pins.procs)),
-		closedAt:     make([]time.Time, n),
+		closedAt:     make([]time.Duration, n),
 		stuck:        make([]bool, n),
 	}
 	if prep != nil {
@@ -99,8 +101,8 @@ func newMachineSim(m *pnptaskModule, prep func(*machineSim)) *machineSim {
 }
 
 // pickSettleBudget is what every fixture gives the simulated gripper to answer
-// a close or an open in. With the sim stepping inside the loop the answer is
-// in the first sample after the command, whatever the scheduler does, so this
+// a close or an open in. With the sim stepping right before each run of the
+// cycle function the answer is in the first sample after the command, so this
 // only has to outlast a cycle; it stays generous because the settle time is
 // also what some cases hold a window open with.
 const pickSettleBudget = 50 * time.Millisecond
@@ -108,10 +110,7 @@ const pickSettleBudget = 50 * time.Millisecond
 func (s *machineSim) step() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, fn := range s.pending {
-		fn()
-	}
-	s.pending = nil
+	s.now = time.Duration(s.m.rt.bell.Cycle()+1) * time.Millisecond
 	p := s.m.pins
 	busy := p.busy.pin.Get()
 	if !busy && s.lastBusy && s.onBusyFall != nil {
@@ -124,7 +123,7 @@ func (s *machineSim) step() {
 		if closing != s.lastClose[i] {
 			s.lastClose[i] = closing
 			if closing {
-				s.closedAt[i] = time.Now()
+				s.closedAt[i] = s.now
 				// Decide once per close command whether this position holds
 				// anything: a gripper that finds nothing runs to fully closed.
 				s.gripMiss[i] = s.missesLeft > 0
@@ -164,7 +163,7 @@ func (s *machineSim) step() {
 			continue
 		}
 		if want && !p.procs[i].released.Get() {
-			s.releasedAt[i] = time.Now()
+			s.releasedAt[i] = s.now
 		}
 		p.procs[i].released.Set(want)
 	}
@@ -177,16 +176,17 @@ func (s *machineSim) releaseRiseCount(i int) int {
 	return s.releaseRises[i]
 }
 
-// releasedSince is when station i's released feedback last went high.
-func (s *machineSim) releasedSince(i int) time.Time {
+// releasedSince is when station i's released feedback last went high, in
+// servo time.
+func (s *machineSim) releasedSince(i int) time.Duration {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.releasedAt[i]
 }
 
-// closedSince is when picker pk's close command was last seen rising; the
-// zero time if it never has.
-func (s *machineSim) closedSince(pk int) time.Time {
+// closedSince is when picker pk's close command was last seen rising, in
+// servo time; 0 if it never has.
+func (s *machineSim) closedSince(pk int) time.Duration {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.closedAt[pk]
@@ -204,23 +204,6 @@ func (s *machineSim) set(f func(*machineSim)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	f(s)
-}
-
-// inLoop runs fn on the control goroutine, at the start of the next cycle
-// before the inputs are sampled, and returns once it has run. The world model
-// belongs to that goroutine (see machineFixture.stopped): a test that has to
-// change it while the loop runs does it here, not from its own goroutine.
-func (s *machineSim) inLoop(t *testing.T, fn func()) {
-	t.Helper()
-	done := make(chan struct{})
-	s.mu.Lock()
-	s.pending = append(s.pending, func() { fn(); close(done) })
-	s.mu.Unlock()
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("inLoop: the control loop never ran the change")
-	}
 }
 
 // ---------------------------------------------------------------------------
@@ -247,8 +230,8 @@ func newJobFixtureOpts(t *testing.T, o fixtureOpts) *jobFixture {
 		m.pins.posSettleTime.Set(0)
 		// The pick settle time is what the gripper feedback is given to arrive
 		// in. The sim answers in the first sample after a command (it steps
-		// inside the loop, see machineSim), so any settle time of a cycle or
-		// more is met whatever the scheduler does.
+		// right before each run, see machineSim), so any settle time of a
+		// cycle or more is met.
 		m.pins.pickSettleTime.Set(pickSettleBudget.Seconds())
 		m.pins.releaseTime.Set(0)
 		// Auto mode: jobs are accepted (§6.4). An unwired pin reads low, which is
@@ -460,18 +443,16 @@ func TestJobOutcomePublishedBeforeBusyFalls(t *testing.T) {
 	type snap struct{ seen, procHas, holds, avail bool }
 	var mu sync.Mutex
 	var got snap
-	f.sim.inLoop(t, func() {
-		f.sim.onBusyFall = func() {
-			mu.Lock()
-			defer mu.Unlock()
-			got = snap{
-				seen:    true,
-				procHas: f.m.pins.procs[0].hasMaterial.Get(),
-				holds:   f.m.pins.pickers[0].holds.Get(),
-				avail:   f.m.pins.trays[0].avail.Get(),
-			}
+	f.sim.onBusyFall = func() {
+		mu.Lock()
+		defer mu.Unlock()
+		got = snap{
+			seen:    true,
+			procHas: f.m.pins.procs[0].hasMaterial.Get(),
+			holds:   f.m.pins.pickers[0].holds.Get(),
+			avail:   f.m.pins.trays[0].avail.Get(),
 		}
-	})
+	}
 
 	f.runJob(10, 20, 0)
 	f.requireOK("tray -> proc")
@@ -576,9 +557,9 @@ func TestJobPlaceOffset(t *testing.T) {
 func TestJobStartsJustOutsideALimit(t *testing.T) {
 	f := newJobFixtureOpts(t, fixtureOpts{})
 	// The limits are pushed at start; the machine parks at Y 100, 0.05 below
-	// this minimum.  Set before the first job reads them, on the control
-	// goroutine they belong to once it runs.
-	f.sim.inLoop(t, func() { f.m.limits.AxisMinPos[1] = 100.05 })
+	// this minimum.  Set before the first job reads them, with the loop they
+	// belong to parked (lockstep).
+	f.m.limits.AxisMinPos[1] = 100.05
 	f.homed()
 	f.mot.setPos(100, 100, 60)
 	f.selectTray(1)
@@ -812,7 +793,17 @@ func TestWaitMotionDoneIgnoresStaleSnapshotAfterDispatch(t *testing.T) {
 	mot := newFakeMotion(m.cfg.NumJoints)
 	m.mc, m.ms = mot, mot
 
-	m.rt.runRT = m.rt.invoke // the loop is the servo thread here
+	// The test goroutine is the loop, and the loop is the servo thread: the
+	// reads recover in a fixed servo cycle, 30 into the wait (within
+	// statusStale, so the stale snapshot is what is served until then).
+	const recover = 30
+	runs := 0
+	m.rt.runRT = func() {
+		if runs++; runs == recover {
+			mot.setStatusErr(nil)
+		}
+		m.rt.invoke()
+	}
 	m.rt.invoke()
 	c := newControl(m)
 	c.seenChange = m.rt.bell.Change()
@@ -824,18 +815,14 @@ func TestWaitMotionDoneIgnoresStaleSnapshotAfterDispatch(t *testing.T) {
 	mot.setInFlight(5)
 	mot.setStatusErr(fmt.Errorf("split read"))
 
-	done := make(chan error, 1)
-	go func() { done <- c.waitMotionDone() }()
-	select {
-	case err := <-done:
-		t.Fatalf("waitMotionDone returned (%v) on a stale pre-dispatch snapshot", err)
-	case <-time.After(30 * pollInterval):
-	}
-
-	// Reads recover: the settle counts up, the move drains, the wait ends.
-	mot.setStatusErr(nil)
-	if err := <-done; err != nil {
+	// Reads recover: the settle counts up, the move drains, the wait ends --
+	// and not before.
+	if err := c.waitMotionDone(); err != nil {
 		t.Fatalf("waitMotionDone after recovery: %v", err)
+	}
+	if runs < recover {
+		t.Fatalf("waitMotionDone returned in servo cycle %d on a stale pre-dispatch snapshot, before the reads recovered in cycle %d",
+			runs, recover)
 	}
 }
 
@@ -1359,7 +1346,7 @@ func TestSceneGateLeavesOtherLegsAlone(t *testing.T) {
 		if f.bit("scene-busy") {
 			t.Fatal("scene-busy raised by a job that never comes near the region")
 		}
-		time.Sleep(pollInterval)
+		f.step()
 	}
 	f.requireOK("a job clear of the region, scene-hold up")
 }
@@ -1678,13 +1665,12 @@ func TestRemoveFromProcReleasesBeforeGrip(t *testing.T) {
 			f.bit("proc.20.has-material"), f.bit("proc.20.release"))
 	}
 
-	// The dwell is wall-clock time, so it is measured in wall-clock time: from
-	// the released feedback the module saw to the close it commanded. A stall
-	// anywhere can only lengthen that span; without the dwell it is a cycle
-	// or two, far short of the settle, and a close before the release comes
-	// out negative.
+	// The dwell is servo time, and so are the sim's stamps: from the released
+	// feedback the module saw to the close it commanded. Without the dwell it
+	// is a cycle or two, far short of the settle, and a close before the
+	// release comes out negative.
 	settle := time.Duration(100 * float64(pollInterval))
-	if waited := f.sim.closedSince(0).Sub(f.sim.releasedSince(0)); waited < settle {
+	if waited := f.sim.closedSince(0) - f.sim.releasedSince(0); waited < settle {
 		t.Errorf("the picker closed %v after the fixture released, want at least RELEASE_SETTLE %v",
 			waited, settle)
 	}

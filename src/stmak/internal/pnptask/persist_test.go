@@ -396,12 +396,16 @@ func TestPersistStoreMissingKey(t *testing.T) {
 	absent.close()
 }
 
+// persistHang bounds a wait for the persistence writer, a goroutine of its own
+// that no lockstep drives. A hang guard: a passing case spends none of it.
+const persistHang = 60 * time.Second
+
 // loadEventually polls a load until the writer goroutine has landed the value
 // (store hands writes to it asynchronously, so a test cannot read back in the
 // same breath).
 func loadEventually(t *testing.T, p *persistStore, key string, v any, want loadResult) {
 	t.Helper()
-	deadline := time.Now().Add(eventuallyDeadline)
+	deadline := time.Now().Add(persistHang)
 	for {
 		got := p.load(key, v)
 		if got == want {
@@ -535,7 +539,7 @@ func TestRestoredHeldPartGone(t *testing.T) {
 	// The restore's close reaches the pin with the loop's first commit, so
 	// close reading low proves nothing until the sim has seen it rise.
 	second.eventually("the restore's close command", func() bool {
-		return !second.sim.closedSince(0).IsZero()
+		return second.sim.closedSince(0) != 0
 	})
 	second.eventually("the record of unknown origin", func() bool {
 		return second.bit("picker.0.holds") && second.get("picker.0.origin-id") == 0

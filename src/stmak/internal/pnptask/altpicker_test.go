@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math"
 	"testing"
-	"time"
 )
 
 // The alternating picker of §8: the pick that is skipped because a picker
@@ -681,10 +680,10 @@ func TestSlowGripperKeepsJudging(t *testing.T) {
 	// windows.
 	f.sim.set(func(s *machineSim) { s.jammedClosed = true })
 	f.press(f.m.pins.pickers[0].manualClose)
-	// Long enough to span several judgement windows, which is the point: each
-	// one has to re-arm rather than give up. Sized off the settle budget, not
-	// off the loop rate, because that is what the window is sized off.
-	time.Sleep(3 * pickSettleBudget)
+	// Three judgement windows of servo time, which is the point: each one has
+	// to re-arm rather than give up. The window is the settle time with its
+	// margin (settleTime), and the loop acts on every cycle of the three.
+	f.servo(3 * settleTime(f.m.pins.pickSettleTime.Get()))
 
 	// The air comes back; the grip completes and the record is restored.
 	f.sim.set(func(s *machineSim) { s.jammedClosed = false })

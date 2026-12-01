@@ -565,7 +565,10 @@ rigs and the machine.
    the run that applies the commit busy falls in; Start refuses without the
    function; the frames hold at most 16 tray and 16 process stations, 2
    pickers and 9 axes, and the config refuses more. The unit tests run the
-   cycle function inside the control loop (`driveRT`).
+   cycle function inside the control loop (`driveRT`), in lockstep with the
+   test: each run waits for the test to grant it, and the test looks at the
+   machine only while the loop waits, so a case counts servo cycles and never
+   depends on how the scheduler ran the two goroutines.
 3. **Motion snapshot.** The `mot` accessor and API bump; Go drops motstat;
    `commandNumEcho` replaces `dispatchSettleTicks`. Scenarios unchanged.
    *Built:* `mot` v3 `status_get_snapshot` (`mot_snapshot_t`, filled like

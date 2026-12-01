@@ -467,8 +467,8 @@ func TestLegFeedLoopActsMidLeg(t *testing.T) {
 func TestLegFeedRefusedSegmentEndsTheJob(t *testing.T) {
 	f := newSmoothLegFixture(t)
 	// The fake motmod's refusal is read by the cycle function: set between
-	// two of its runs, on the goroutine that runs it.
-	f.sim.inLoop(t, func() { f.feed.Refuse(3, 4) }) // EMCMOT_COMMAND_BAD_EXEC
+	// two of its runs, with the loop parked (lockstep).
+	f.feed.Refuse(3, 4) // EMCMOT_COMMAND_BAD_EXEC
 
 	f.runJob(10, 20, 0)
 	if id := f.errorID(); id != errMotionError {
@@ -483,7 +483,7 @@ func TestLegFeedRefusedSegmentEndsTheJob(t *testing.T) {
 		t.Error("busy still up")
 	}
 
-	f.sim.inLoop(t, func() { f.feed.Refuse(0, 0) })
+	f.feed.Refuse(0, 0)
 	f.clearError()
 	f.mot.resetCalls()
 	f.runJob(10, 20, 0)
@@ -526,8 +526,9 @@ func TestLegFeedRefusesALegThatDoesNotFit(t *testing.T) {
 // the job's last commit, and not later.
 func TestLegFeedLegRefusedInPlanningDoesNotMove(t *testing.T) {
 	f := newSmoothLegFixture(t)
-	// The limits belong to the control goroutine once it runs.
-	f.sim.inLoop(t, func() { f.m.limits.AxisMinPos[0] = 95 }) // the leg bulges to X = 86.9
+	// The limits belong to the control loop once it runs: changed with it
+	// parked (lockstep).
+	f.m.limits.AxisMinPos[0] = 95 // the leg bulges to X = 86.9
 
 	f.runJob(10, 20, 0)
 	f.requireError("a leg out of the limits", errMotionError)
@@ -554,7 +555,7 @@ func TestLegFeedParkRefusedInPlanningDoesNotMove(t *testing.T) {
 	})
 	f.homed()
 	f.mot.setPos(100, 100, 60)
-	f.sim.inLoop(t, func() { f.m.limits.AxisMinPos[0] = 95 })
+	f.m.limits.AxisMinPos[0] = 95
 	f.mot.resetCalls()
 	f.press(f.m.pins.park)
 	f.eventually("the park's error", func() bool { return f.bit("error") })
@@ -582,14 +583,14 @@ func TestLegFeedRefusalWithMachineOffIsDropped(t *testing.T) {
 		}
 	})
 	// The fake motmod's refusal is read by the cycle function: set between
-	// two of its runs, on the goroutine that runs it.
-	f.sim.inLoop(t, func() { f.feed.Refuse(4, 4) })
+	// two of its runs, with the loop parked (lockstep).
+	f.feed.Refuse(4, 4)
 
 	f.runJob(10, 20, 0)
 	f.requireError("machine-on dropped mid-leg", errMachineOff)
 
 	f.mot.locked(func() { f.mot.onMove = nil })
-	f.sim.inLoop(t, func() { f.feed.Refuse(0, 0) })
+	f.feed.Refuse(0, 0)
 	f.clearError()
 	f.m.pins.machineOn.Set(true)
 	f.cycles(300)

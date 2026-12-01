@@ -321,8 +321,10 @@ func TestZCornerArcPlaceWaitsForReleased(t *testing.T) {
 			if m.arc || prev.pos.Z != 15 || prev.termCond != tpTermCondStop || prev.arc {
 				t.Errorf("descent into the station %+v after %+v, want a stroke after an exact stop at the travel height", m, prev)
 			}
-			if m.at.Before(released) {
-				t.Errorf("the descent was dispatched %v before released came", released.Sub(m.at))
+			// Both in servo time: a descent dispatched in the cycle released
+			// came in was commanded before the module could have seen it.
+			if m.at <= released {
+				t.Errorf("the descent was dispatched at %v, released came at %v", m.at, released)
 			}
 		}
 	}
