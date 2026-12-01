@@ -252,14 +252,6 @@ func (m *milltaskModule) Start() error {
 	// serves them, which for an unset tooltable_instance= is the default, not "".
 	m.ttInstance = ttInstance
 	m.ttClient = tooltable.NewTooltableClient(unsafe.Pointer(ttCbs))
-	// Publish the client for the canon tool getters NOW: the interpreter init
-	// and RS274NGC_STARTUP_CODE below already resolve tools through it (2.9
-	// loads the tool table before interp init and startup code, emctaskmain.cc
-	// initMain: emcIoInit -> emcTaskPlanInit). Leaving this until
-	// registerTools() made startup-code tool lookups (e.g. "G43 H1") fail with
-	// "tool not found". It is this task's: several instances in one process
-	// each read their own table.
-	m.task.ttClient = m.ttClient
 
 	// Resolve the peers milltask reports but never calls (GetInfo). This is a
 	// config-sanity gate, not a dependency: a name given here must name a
@@ -282,6 +274,14 @@ func (m *milltaskModule) Start() error {
 	io := &ioAdapter{EmcioClient: ioClient}
 
 	t := NewTask(mc, io, ms, m.logger)
+	// Give the task its tool table client here, at its creation: the
+	// interpreter init and RS274NGC_STARTUP_CODE below already resolve tools
+	// through it (2.9 loads the tool table before interp init and startup
+	// code, emctaskmain.cc initMain: emcIoInit -> emcTaskPlanInit). Leaving
+	// this until registerTools() made startup-code tool lookups (e.g. "G43 H1")
+	// fail with "tool not found". It is this task's: several instances in one
+	// process each read their own table.
+	t.ttClient = m.ttClient
 	t.SetIOStatusReader(io)
 	// Each instance filters into its own directory: on a multi-instance
 	// server, a shared one would let one task's open (or shutdown) destroy
