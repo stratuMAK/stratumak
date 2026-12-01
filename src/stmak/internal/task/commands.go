@@ -548,9 +548,20 @@ func (t *Task) SetState(state int32) error {
 
 // setState is the cmdMu-serialized body of SetState.
 func (t *Task) setState(state int32) error {
+	target := TaskState(state)
+	if target == StateEstop {
+		// The estop request goes out first (user-enable-out low), before the
+		// state says Estop and before the teardown -- 2.9's
+		// emcTaskSetState(ESTOP) also starts with emcAuxEstopOn(). The estop
+		// state follows emc-enable-in (monitor.checkEstop): committed while
+		// user-enable-out was still high, it read as an estop already cleared
+		// and turned into estop-reset by itself, and the EstopOn arriving
+		// after the teardown then dropped the machine back into estop, past
+		// an estop reset made in between (runtest task-machine-ui-disable).
+		_ = t.io.EstopOn()
+	}
 	t.mu.Lock()
 
-	target := TaskState(state)
 	switch target {
 	case StateEstop:
 		wasOn := t.state == StateOn
@@ -588,7 +599,6 @@ func (t *Task) setState(state int32) error {
 			_ = t.io.LubeOff()
 			t.restartSequencer(InterpIdle, ExecDone)
 		}
-		_ = t.io.EstopOn()
 
 		t.mu.Lock()
 		t.floodOn = false
