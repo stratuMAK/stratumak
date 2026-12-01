@@ -24,7 +24,9 @@
 //   6. the output pins are written from Go's frame, with the pins RT owns
 //      (busy, the error latch, picker.N.missing, cycle, scene-busy, and a
 //      fired lift watch's release override) put in: one pin map, so they all
-//      change together and no reader can see half an update;
+//      change together and no reader can see half an update; a close
+//      output that changes level is stamped with this run's servo time
+//      (pnp_rt_close_t);
 //   7. the dead-zone check runs (pnp_deadzone_rt.h);
 //   8. the input frame is published to Go, and the doorbell's cycle counter
 //      ticks (Go reads it to know a frame postdates a motion command); the
@@ -138,7 +140,8 @@ typedef struct {
 // rings. It rings when anything the loop acts on is different from the last
 // cycle -- an input, an edge count, the handshake and latch state, the scene
 // grant, a fired watch, the leg feed being through or refused (not each
-// record), and the motion snapshot but for its positions and
+// record), a close output reaching its pin (a settle counts from there), and
+// the motion snapshot but for its positions and
 // velocity, which move every cycle while the head travels -- and in the cycle
 // servo time reaches the loop's wake_at (a deadline, or the idle wake).
 // `change` counts the rings, `sig_changes` those a difference caused: a wake
@@ -222,6 +225,18 @@ typedef struct {
     uint8_t pos, neg;
 } pnp_rt_in_jog_t;
 
+// A picker's close output as on its pin: the level, and the servo time of the
+// run that put that level there. A settle after a close command counts from
+// here, not from the frame the loop wrote it after: the command reaches the
+// pin in the first run after its commit, which on a busy host is several
+// cycles past that frame. The inputs of the run that writes it were read
+// before the write, so only a later frame can show the gripper's answer.
+typedef struct {
+    uint64_t since_ns;
+    uint8_t  level;
+    uint8_t  pad_[7];
+} pnp_rt_close_t;
+
 typedef struct {
     uint32_t cycle;            // runs of the cycle function; 0 = never ran
     uint32_t go_seq;           // the Go frame this run applied
@@ -264,6 +279,8 @@ typedef struct {
     uint32_t           feed_err_seq;
     int32_t            feed_err_id, feed_err_status;
     uint32_t           pad5_;
+
+    pnp_rt_close_t     close[PNP_RT_MAX_PICKERS];   // the close outputs as applied
 } pnp_rt_in_t;
 
 // --- Go -> RT: the outputs of one Go commit ----------------------------------
@@ -352,7 +369,8 @@ typedef struct {
     uint32_t       joints_homed, joints_homing;
     uint32_t       feed_err_seq;
     uint8_t        feed_through;  // fed == feed_end: the leg is out
-    uint8_t        pad_[3];
+    uint8_t        closes;        // the close outputs as applied, bit per picker
+    uint8_t        pad_[2];
 } pnp_rt_sig_t;
 
 // TASK_STALLED: errors.go's errTaskStalled, latched by the function itself.
@@ -395,6 +413,10 @@ typedef struct {
     uint32_t       sig_changes;
     pnp_rt_sig_t   sig, sig_prev;
     double         pos_x[PNP_RT_MAX_PICKERS], pos_y[PNP_RT_MAX_PICKERS];
+
+    // The close outputs as written to the pins, and when each level came.
+    pnp_rt_close_t close[PNP_RT_MAX_PICKERS];
+    int            close_primed;
 
     // The leg feed (§13): records taken, the last refusal, and whether the
     // feed holds for the loop's cancel (until feed_begin reaches hold_at).
