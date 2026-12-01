@@ -6,6 +6,13 @@ silently end error delivery for the session; review finding GP-2/GP-3).
 Queues incoming error/info messages. poll() returns (kind, text) or None,
 matching the linuxcnc.error_channel() API.
 
+The constructor returns once the server has acknowledged the subscription:
+every message published after that is delivered. It waits for the server
+to come up (connect retry) up to ``wait`` seconds and raises ConnectionError
+when there is no acknowledgement by then, as linuxcnc.error_channel() raises
+when it cannot attach — a channel that may miss what the caller triggers
+next is not handed out.
+
 Usage:
     e = gmi.ErrorChannel()
     msg = e.poll()  # returns (kind, text) or None
@@ -30,7 +37,7 @@ class ErrorChannel:
     background thread and returned one at a time by poll().
     """
 
-    def __init__(self, instance: str = None):
+    def __init__(self, instance: str = None, wait: float = 30.0):
         instance = resolve_instance(instance)
         self._queue = collections.deque()
         self._lock = threading.Lock()
@@ -39,7 +46,10 @@ class ErrorChannel:
             {"api": "emcerror", "instance": instance,
              "func": "get_errors", "rate_ms": 200},
             self._handle_update)
-        self._client.start(wait=5.0)
+        if not self._client.start(wait=wait):
+            why = self._client.refusal or f"no acknowledgement within {wait} s"
+            self._client.stop()
+            raise ConnectionError(f"gmi.ErrorChannel: not subscribed to emcerror/{instance}: {why}")
 
     def _handle_update(self, func, data):
         if func != "get_errors" or not data:

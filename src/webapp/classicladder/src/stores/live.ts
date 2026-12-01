@@ -119,18 +119,29 @@ async function connect(): Promise<void> {
     scheduleReconnect();
   };
 
+  // Connected once the server has every subscription in place: from the
+  // acknowledgements on, every change arrives. A refusal (the module not
+  // loaded yet) is retried like a lost connection: closing the socket runs
+  // onClose above, which schedules the reconnect with backoff.
+  try {
+    await Promise.all([
+      c.subscribeWatchStatus((s) => { state.status = s; }),
+      c.subscribeWatchVariables((v) => { state.variables = v; }),
+      c.subscribeWatchRungStates((delta) => {
+        // Merge: after the first message these are only the rungs that moved.
+        for (const [key, rs] of Object.entries(delta)) {
+          state.rungStates[key] = rs;
+        }
+      }),
+    ]);
+  } catch {
+    if (client === c) c.close();
+    return;
+  }
+  if (client !== c) return;
   state.connected = true;
   state.reconnecting = false;
   reconnectDelay = RECONNECT_MIN_MS;
-
-  c.subscribeWatchStatus((s) => { state.status = s; });
-  c.subscribeWatchVariables((v) => { state.variables = v; });
-  c.subscribeWatchRungStates((delta) => {
-    // Merge: after the first message these are only the rungs that moved.
-    for (const [key, rs] of Object.entries(delta)) {
-      state.rungStates[key] = rs;
-    }
-  });
 }
 
 function start() {
