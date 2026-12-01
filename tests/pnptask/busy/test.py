@@ -37,11 +37,8 @@ pnpdrv.check(m.holding(0), "the gripper really has the part")
 pnpdrv.check(not s["proc.20.has-material"], "nothing was placed into the busy station")
 
 # Nothing else moves it: the wait is a wait, not a slow approach.
-m.cycles(30)
-at = m.snapshot()
-pnpdrv.check_eq((at["picker.0.pos-x"], at["picker.0.pos-y"]),
-                (s["picker.0.pos-x"], s["picker.0.pos-y"]),
-                "the machine stands still while the station is busy")
+still, why = m.xy_stands_still(30)
+pnpdrv.check(still, "the machine stands still while the station is busy", lambda: why)
 
 m.set_busy(20, False)
 err = m.await_job()
