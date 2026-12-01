@@ -140,11 +140,13 @@ def start_rest_stub():
 class WsStub:
     """Records every frame; test pushes updates via push(). It answers a
     subscribe as the server does -- acknowledged, or with ``refuse`` set an
-    error naming it, or with ``ack=False`` not at all."""
+    error naming it (only the first ``refuse_times`` subscribes if given),
+    or with ``ack=False`` not at all."""
 
-    def __init__(self, port=0, sock=None, ack=True, refuse=None):
+    def __init__(self, port=0, sock=None, ack=True, refuse=None, refuse_times=None):
         self.ack = ack
         self.refuse = refuse
+        self.refuse_times = refuse_times
         self.want_port = port
         # A socket bound (not listening) by the caller: serving on it keeps
         # the port that was promised to the client, with no window in which
@@ -209,7 +211,9 @@ class WsStub:
                 self.frames.append(frame)
                 if frame.get("action") == "subscribe" and self.ack:
                     names = {k: frame.get(k) for k in ("api", "instance", "func")}
-                    if self.refuse:
+                    if self.refuse and self.refuse_times != 0:
+                        if self.refuse_times is not None:
+                            self.refuse_times -= 1
                         answer = dict(names, type="error", message=self.refuse)
                     else:
                         answer = dict(names, type="subscribed")
@@ -434,13 +438,21 @@ def main():
     except ConnectionError:
         pass
     ws3.stop()
+    # A refusal is retried (the API may not be registered yet): the wait
+    # ends at the acknowledgement, or at its end with the refusal reported.
     ws4 = WsStub(ws_port, refuse="unknown API: emcerror/x").start()
     try:
-        gmi.ErrorChannel()
+        gmi.ErrorChannel(wait=1.0)
         fail("errorchannel-ack", "a channel on a refused subscribe")
     except ConnectionError as err:
         if "unknown API" not in str(err):
             fail("errorchannel-ack", f"refusal not reported: {err}")
+    ws4.stop()
+    ws4 = WsStub(ws_port, refuse="unknown API: emcerror/x", refuse_times=1).start()
+    e = gmi.ErrorChannel()
+    if len(ws4.find_frames(action="subscribe")) != 2:
+        fail("errorchannel-ack", "the channel came up without retrying the refused subscribe")
+    e.stop()
     ws4.stop()
     ws2 = WsStub(ws_port).start()
     ok("errorchannel-needs-ack")

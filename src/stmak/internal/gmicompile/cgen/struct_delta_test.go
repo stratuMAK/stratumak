@@ -216,6 +216,38 @@ async def _two_pending():
     assert not c._subscribing, c._subscribing
 asyncio.run(_two_pending())
 
+class EagerWS:
+    """Answers within send, as a receive loop that ran while send yielded
+    (backpressure) does: the subscribe must already be waiting."""
+    def __init__(self, client):
+        self.client = client
+    async def send(self, raw):
+        msg = json.loads(raw)
+        self.client._answer_subscribe({k: msg[k] for k in ("api", "instance", "func")}, None)
+
+async def _eager():
+    c = mod.LivestatWatchClient("ws://test")
+    c._ws = EagerWS(c)
+    # A hang guard only: the fixed client returns at once, the broken one never.
+    await asyncio.wait_for(c.subscribe("get_stat", 50, print), 60)
+    assert not c._subscribing, c._subscribing
+asyncio.run(_eager())
+
+# A subscribe whose send fails leaves nothing waiting.
+class BrokenWS:
+    async def send(self, raw):
+        raise ConnectionError("gone")
+async def _broken():
+    c = mod.LivestatWatchClient("ws://test")
+    c._ws = BrokenWS()
+    try:
+        await c.subscribe("get_stat", 50, print)
+        raise AssertionError("a failed send subscribed")
+    except ConnectionError:
+        pass
+    assert not c._subscribing, c._subscribing
+asyncio.run(_broken())
+
 # A refused subscribe raises instead of returning as if subscribed.
 refused = mod.LivestatWatchClient("ws://test")
 refused._ws = FakeWS(refused, refuse="unknown watch function: get_stat")
@@ -236,6 +268,14 @@ cb({"heartbeat": 2})                    # delta frame: only the changed key
 assert len(got) == 2, got
 assert got[1].boot_id == 7, got[1]      # merged AND converted to int
 assert got[1].heartbeat == 2, got[1]
+
+# A resubscribe's acknowledgement drops the old merge base: the new
+# subscription starts with a full snapshot of its own.
+assert "get_stat" in client._delta_state
+asyncio.run(client.subscribe_get_stat(callback=got.append))
+assert "get_stat" not in client._delta_state, client._delta_state
+cb = client._callbacks["get_stat"]
+cb({"boot_id": "7", "heartbeat": 5})
 
 # Unsubscribe clears the merge base.
 asyncio.run(client.unsubscribe("get_stat"))

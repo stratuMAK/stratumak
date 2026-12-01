@@ -58,6 +58,14 @@ describe('subscribe acknowledgement', () => {
     await expect(c.subscribe('watch_items', 50, () => {})).rejects.toThrow('not connected');
   });
 
+  it('rejects, not throws, a subscribe on a socket still connecting', async () => {
+    const c = new HalcmdWatchClient('ws://test');
+    void c.connect().catch(() => {});
+    let p: Promise<void> | undefined;
+    expect(() => { p = c.subscribe('watch_items', 50, () => {}); }).not.toThrow();
+    await expect(p).rejects.toThrow('not connected');
+  });
+
   it('answers subscribes to one watch in send order', async () => {
     const { c, ws } = await connected();
     const first = c.subscribe('watch_items', 50, () => {});

@@ -44,8 +44,9 @@ class WatchClient:
     client — for an event watch, every event published after it. Until then
     the client is not connected, whatever the socket says. A subscribe the
     server refuses (an "error" frame naming it) leaves it not connected,
-    ``refusal`` says why, and the client reconnects and tries again with
-    backoff (the API may not be registered yet).
+    ``refusal`` says why (until the next acknowledgement), and the client
+    reconnects and tries again with backoff (the API may not be registered
+    yet): a refusal does not end a wait for the acknowledgement.
     """
 
     _RECONNECT_MAX_DELAY = 5.0
@@ -70,10 +71,10 @@ class WatchClient:
         self.on_connect = None  # optional async callable(client)
         self._loop = None
         self._ws = None
+        # Set while the server has acknowledged the subscribe on the
+        # current socket.
         self._connected = threading.Event()
-        # Set once the server has answered this subscribe on the current
-        # socket: acknowledged (_connected) or refused (refusal).
-        self._answered = threading.Event()
+        # The last refusal since the last acknowledgement.
         self.refusal = None
         self._stopping = False
         self._announced_down = False
@@ -82,19 +83,20 @@ class WatchClient:
         self._task = None  # the _main task, so stop() can cancel it
 
     def start(self, wait: float = 5.0) -> bool:
-        """Start the background thread; block up to ``wait`` for the server's
-        answer to the first subscribe. Returns whether it was acknowledged.
-        Without an answer the client keeps retrying behind the scenes, so a
-        slow server degrades to late delivery, not a dead channel; a caller
-        that needs every message from here on checks the result."""
+        """Start the background thread; block up to ``wait`` for the server
+        to acknowledge the subscribe (refusals in between are retried).
+        Returns whether it was acknowledged. Without one the client keeps
+        retrying behind the scenes, so a slow server degrades to late
+        delivery, not a dead channel; a caller that needs every message from
+        here on checks the result (``refusal`` says why, if refused)."""
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
         return self.wait_subscribed(wait)
 
     def wait_subscribed(self, timeout: Optional[float] = None) -> bool:
-        """Wait up to ``timeout`` for the server's answer to the subscribe;
+        """Wait up to ``timeout`` for the server to acknowledge the subscribe;
         report whether the subscription is acknowledged."""
-        self._answered.wait(timeout=timeout)
+        self._connected.wait(timeout=timeout)
         return self.connected
 
     @property
@@ -154,9 +156,8 @@ class WatchClient:
                           f"({e}); retrying", file=sys.stderr)
                     self._announced_down = True
             finally:
-                # Whatever was acknowledged or refused was on this socket.
+                # What was acknowledged was on this socket.
                 self._connected.clear()
-                self._answered.clear()
                 ws, self._ws = self._ws, None
                 if ws is not None:
                     try:
@@ -204,7 +205,6 @@ class WatchClient:
                 print(f"gmi.{self._name}: server error: {msg}", file=sys.stderr)
                 if self._names_mine(msg):
                     self.refusal = msg.get("message")
-                    self._answered.set()
                     # Not subscribed on this socket: start over (backoff).
                     raise ConnectionError(f"subscribe refused: {self.refusal}")
             # "result" frames of fire-and-forget calls carry no payload the
@@ -223,7 +223,6 @@ class WatchClient:
         self._backoff = 0.25
         self.refusal = None
         self._connected.set()
-        self._answered.set()
 
     # ─── Fire-and-forget calls ───
 

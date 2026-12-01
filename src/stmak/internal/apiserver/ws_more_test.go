@@ -570,6 +570,63 @@ func TestBinaryWatchFramesAndGenerationDedup(t *testing.T) {
 	}
 }
 
+// TestBinaryResubscribeDropsSupersededFrame: a binary watch subscription
+// that is superseded while its watch call is in flight must not write that
+// frame after the new subscription's acknowledgement. The old loop is held
+// inside its call until the new ack has been read; the end of the stream is
+// made by unregistering the instance (joins every loop, superseded ones
+// included) and a subscribe the server then refuses.
+func TestBinaryResubscribeDropsSupersededFrame(t *testing.T) {
+	var calls atomic.Int64
+	entered := make(chan struct{})
+	gate := make(chan struct{})
+
+	reg := NewWatchRegistry()
+	reg.Register(&WatchAPI{
+		APIName: "bin", Instance: "i",
+		Watches: []WatchFuncMeta{{
+			Name: "samples", DefaultRate: time.Millisecond,
+			BinaryWatch: func() ([]byte, uint64, error) {
+				if calls.Add(1) == 1 {
+					close(entered)
+					<-gate
+					return []byte("old"), 1, nil
+				}
+				return []byte("new"), 2, nil
+			},
+		}},
+	})
+	c, _ := dialWatch(t, reg)
+	sub := wsSubscribe{Action: "subscribe", API: "bin", Instance: "i", Func: "samples", RateMS: 1}
+
+	c.subscribe(sub)
+	waitClosed(t, entered, "the first subscription's watch call")
+	c.subscribe(sub) // the old loop is still inside its call: the ack comes first
+	close(gate)
+
+	reg.UnregisterByInstance("i")
+	c.send(sub)
+	for {
+		typ, data, err := c.conn.Read(c.ctx)
+		if err != nil {
+			t.Fatalf("read: %v", err)
+		}
+		if typ == websocket.MessageText {
+			var e wsError
+			if err := json.Unmarshal(data, &e); err != nil {
+				t.Fatalf("unmarshal %s: %v", data, err)
+			}
+			if e.Type != "error" {
+				t.Fatalf("frame %s, want only binary frames and the refusal", data)
+			}
+			return
+		}
+		if strings.HasSuffix(string(data), "old") {
+			t.Fatal("the superseded subscription's frame arrived after the new acknowledgement")
+		}
+	}
+}
+
 // --- Failure containment in the push goroutines ---
 
 // TestPushLoopSurvivesWatchPanic covers the N2 recover(): the push goroutine is
@@ -925,5 +982,16 @@ func TestRefusedSubscribeNamesIt(t *testing.T) {
 		if e.Type != "error" || e.API != sub.API || e.Instance != sub.Instance || e.Func != sub.Func {
 			t.Errorf("refusal of %s/%s/%s: %+v", sub.API, sub.Instance, sub.Func, e)
 		}
+	}
+	// A subscribe that does not decode (rate_ms not an integer) is refused by
+	// name too, so a client waiting on it is answered.
+	c.sendRaw(`{"action":"subscribe","api":"a","instance":"i","func":"w","rate_ms":33.3}`)
+	var e wsError
+	if err := json.Unmarshal(c.readText(), &e); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if e.Type != "error" || e.API != "a" || e.Instance != "i" || e.Func != "w" ||
+		!strings.Contains(e.Message, "invalid subscribe message") {
+		t.Errorf("refusal of an undecodable subscribe: %+v", e)
 	}
 }

@@ -188,6 +188,12 @@ func (g *clientTSWSGen) emitClient() {
 	g.printf("    const w = waiters?.shift();\n")
 	g.printf("    if (waiters && waiters.length === 0) this.subscribing.delete(msg.func);\n")
 	g.printf("    if (!w) return;\n")
+	if g.hasStructDelta() {
+		// Frames after an acknowledgement are the new subscription's, and its
+		// first is a full snapshot: the old merge base must not survive under
+		// it (keys the new snapshot lacks would linger).
+		g.printf("    if (msg.type === 'subscribed') this.deltaState.delete(msg.func);\n")
+	}
 	g.printf("    if (msg.type === 'subscribed') {\n")
 	g.printf("      w.resolve();\n")
 	g.printf("    } else {\n")
@@ -199,13 +205,15 @@ func (g *clientTSWSGen) emitClient() {
 	g.printf("   *  delivered), rejected when it is refused or the socket closes first. */\n")
 	g.printf("  private sendSubscribe(funcName: string, frame: string): Promise<void> {\n")
 	g.printf("    let answered: Promise<void>;\n")
-	// readyState 2/3: CLOSING/CLOSED. send() does not throw there, and the
-	// close that settles waiters has run or is about to: nothing would.
-	g.printf("    if (!this.ws || this.ws.readyState >= 2) {\n")
+	// Only an OPEN socket (readyState 1) takes the frame: send() throws on a
+	// CONNECTING one, and on CLOSING/CLOSED it drops the frame silently while
+	// the close that settles waiters has run or is about to. Either way the
+	// caller gets one error channel, the rejected promise.
+	g.printf("    if (!this.ws || this.ws.readyState !== 1) {\n")
 	g.printf("      answered = Promise.reject(new Error('not connected'));\n")
 	g.printf("    } else {\n")
-	g.printf("      // Sent first: a socket that is not open throws to the caller, and\n")
-	g.printf("      // only a subscribe that went out waits for an answer.\n")
+	g.printf("      // Sent first, then waiting: send() on an open socket only queues, and\n")
+	g.printf("      // the answer is read on a later task.\n")
 	g.printf("      this.ws.send(frame);\n")
 	g.printf("      answered = new Promise<void>((resolve, reject) => {\n")
 	g.printf("        const waiters = this.subscribing.get(funcName) ?? [];\n")

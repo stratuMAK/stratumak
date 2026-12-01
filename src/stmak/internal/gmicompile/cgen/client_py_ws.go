@@ -230,8 +230,10 @@ func (g *clientPyWSGen) emitClient() {
 	g.printf("        acknowledged the subscription: every change after that is delivered.\n")
 	g.printf("        Raises RuntimeError when the server refuses it, ConnectionError when\n")
 	g.printf("        the connection closes first.\"\"\"\n")
+	g.printf("        if self._recv_task is not None and self._recv_task.done():\n")
+	g.printf("            raise ConnectionError(\"connection closed\")\n")
 	g.printf("        self._callbacks[func_name] = callback\n")
-	g.printf("        answered = asyncio.get_event_loop().create_future()\n")
+	g.printf("        answered = asyncio.get_running_loop().create_future()\n")
 	g.printf("        msg = {\n")
 	g.printf("            \"action\": \"subscribe\",\n")
 	g.printf("            \"api\": self.api,\n")
@@ -239,9 +241,19 @@ func (g *clientPyWSGen) emitClient() {
 	g.printf("            \"func\": func_name,\n")
 	g.printf("            \"rate_ms\": rate_ms,\n")
 	g.printf("        }\n")
-	g.printf("        await self._ws.send(json.dumps(msg))\n")
-	g.printf("        # Queued once sent: a subscribe that never went out waits for nothing.\n")
-	g.printf("        self._subscribing.setdefault(func_name, []).append(answered)\n")
+	g.printf("        # Queued before the send: send may yield (backpressure), and the\n")
+	g.printf("        # receive loop can read the answer before it returns.\n")
+	g.printf("        waiting = self._subscribing.setdefault(func_name, [])\n")
+	g.printf("        waiting.append(answered)\n")
+	g.printf("        try:\n")
+	g.printf("            await self._ws.send(json.dumps(msg))\n")
+	g.printf("        except BaseException:\n")
+	g.printf("            # Never went out: nothing will answer it.\n")
+	g.printf("            if answered in waiting:\n")
+	g.printf("                waiting.remove(answered)\n")
+	g.printf("                if not waiting:\n")
+	g.printf("                    self._subscribing.pop(func_name, None)\n")
+	g.printf("            raise\n")
 	g.printf("        await answered\n\n")
 
 	// unsubscribe
@@ -275,7 +287,7 @@ func (g *clientPyWSGen) emitClient() {
 	g.printf("            \"id\": call_id,\n")
 	g.printf("            \"args\": args or {},\n")
 	g.printf("        }\n")
-	g.printf("        loop = asyncio.get_event_loop()\n")
+	g.printf("        loop = asyncio.get_running_loop()\n")
 	g.printf("        future = loop.create_future()\n")
 	g.printf("        self._pending[call_id] = future\n")
 	g.printf("        await self._ws.send(json.dumps(msg))\n")
@@ -328,6 +340,13 @@ func (g *clientPyWSGen) emitClient() {
 	g.printf("        answered = waiting.pop(0)\n")
 	g.printf("        if not waiting:\n")
 	g.printf("            del self._subscribing[msg.get(\"func\")]\n")
+	if g.hasStructDelta() {
+		// Frames after an acknowledgement are the new subscription's, and
+		// its first is a full snapshot: the old merge base must not survive
+		// under it (keys the new snapshot lacks would linger).
+		g.printf("        if err is None:\n")
+		g.printf("            self._delta_state.pop(msg.get(\"func\"), None)\n")
+	}
 	g.printf("        if answered.done():\n")
 	g.printf("            return\n")
 	g.printf("        if err is None:\n")

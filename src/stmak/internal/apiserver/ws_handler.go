@@ -465,20 +465,15 @@ func (c *wsConn) writeJSON(v interface{}) error {
 	return c.conn.Write(c.ctx, websocket.MessageText, data)
 }
 
-func (c *wsConn) writeBinary(data []byte) error {
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	return c.conn.Write(c.ctx, websocket.MessageBinary, data)
-}
-
 // writeUpdate marshals and writes a watch update, but only if subCtx is still
 // active. The subCtx check is done under writeMu, which serializes all writes.
 //
-// handleSubscribe cancels a superseded subscription's context BEFORE it creates
-// the replacement subscription's goroutine. Combined with the check-under-lock
-// here, this guarantees a cancelled subscription can never write after its
-// successor: if the successor has written, the predecessor's ctx was already
-// cancelled, so its check fails and it drops the message. Without this, a
+// handleSubscribe cancels a superseded subscription's context BEFORE it writes
+// the replacement's acknowledgement and starts its goroutine. Combined with
+// the check-under-lock here (writeSub), this guarantees a cancelled
+// subscription can never write after its successor's ack: once the ack is
+// written, the predecessor's ctx is already cancelled, so its check fails and
+// it drops the message. Without this, a
 // cancelled subscription's immediate first-poll snapshot (a full meta message)
 // could still be scheduled and arrive AFTER the new subscription's snapshot,
 // clobbering it on the client — which made newly-added watch items show up with
@@ -496,12 +491,20 @@ func (c *wsConn) writeUpdate(subCtx context.Context, v interface{}) error {
 	if err != nil {
 		return err
 	}
+	return c.writeSub(subCtx, websocket.MessageText, data)
+}
+
+// writeSub writes one frame of a subscription. Every subscription frame,
+// text or binary, goes through here: the subCtx check under writeMu is what
+// keeps a superseded subscription's in-flight frame from following its
+// successor's ack (see writeUpdate).
+func (c *wsConn) writeSub(subCtx context.Context, typ websocket.MessageType, data []byte) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 	if err := subCtx.Err(); err != nil {
 		return err // subscription superseded or connection gone — drop
 	}
-	return c.conn.Write(c.ctx, websocket.MessageText, data)
+	return c.conn.Write(c.ctx, typ, data)
 }
 
 func (c *wsConn) sendError(msg string) {
@@ -528,7 +531,22 @@ func (c *wsConn) readLoop() {
 		case "subscribe":
 			var sub wsSubscribe
 			if err := json.Unmarshal(data, &sub); err != nil {
-				c.sendError("invalid subscribe message")
+				// Every subscribe gets exactly one answer naming it: a
+				// client matches answers to its pending subscribes by
+				// name, in order, and an unnamed refusal would leave one
+				// waiting and shift the next answer onto it. The names
+				// alone usually still decode (a bad rate_ms or args).
+				var names struct {
+					API      string `json:"api"`
+					Instance string `json:"instance"`
+					Func     string `json:"func"`
+				}
+				if json.Unmarshal(data, &names) == nil {
+					c.refuseSubscribe(wsSubscribe{API: names.API, Instance: names.Instance, Func: names.Func},
+						"invalid subscribe message: "+err.Error())
+				} else {
+					c.sendError("invalid subscribe message")
+				}
 				continue
 			}
 			c.handleSubscribe(sub)
@@ -606,7 +624,10 @@ func (c *wsConn) handleSubscribe(sub wsSubscribe) {
 
 	// The acknowledgement goes out once the watch is set up (a factory has
 	// run, an event watch's cursor is placed) and before the push goroutine
-	// exists, so it precedes the subscription's first update.
+	// exists, so it precedes the subscription's first update. It is written
+	// while the registry counts the loop (loopDone below): a peer that does
+	// not read holds an unregister of the instance for as long as any push
+	// write to it would, until the keepalive ends the connection.
 	ack := func() {
 		_ = c.writeJSON(wsSubscribed{Type: "subscribed", API: sub.API, Instance: sub.Instance, Func: sub.Func})
 	}
@@ -856,8 +877,8 @@ func (c *wsConn) pushLoopBinary(ctx context.Context, funcName string, rate time.
 			copy(frame, prefix)
 			copy(frame[len(prefix):], payload)
 
-			if err := c.writeBinary(frame); err != nil {
-				return // write failed — connection dead
+			if err := c.writeSub(ctx, websocket.MessageBinary, frame); err != nil {
+				return // write failed or subscription superseded
 			}
 			sentGen = gen
 		}

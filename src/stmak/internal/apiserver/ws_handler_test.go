@@ -560,7 +560,9 @@ func TestWatchResubscribeNoStaleSnapshot(t *testing.T) {
 	// joins every push loop, superseded ones included, and the error the
 	// server answers a subscribe for the gone instance with is written after
 	// anything they wrote.
-	lastGen, marked := -1, false
+	// The k-th acknowledgement is generation k's (subscribes are answered in
+	// order); from it on no update of an older generation may arrive.
+	lastGen, acks, marked := -1, 0, false
 	read := func() {
 		t.Helper()
 		_, data, err := conn.Read(ctx)
@@ -576,13 +578,17 @@ func TestWatchResubscribeNoStaleSnapshot(t *testing.T) {
 			return
 		}
 		if update.Type == "subscribed" {
-			return // a generation's acknowledgement, among the updates
+			acks++ // a generation's acknowledgement, among the updates
+			return
 		}
 		var payload struct {
 			Gen int `json:"gen"`
 		}
 		if err := json.Unmarshal(update.Data, &payload); err != nil {
 			t.Fatalf("unmarshal payload: %v", err)
+		}
+		if payload.Gen < acks {
+			t.Fatalf("update of gen %d after the acknowledgement of gen %d", payload.Gen, acks)
 		}
 		lastGen = payload.Gen
 	}

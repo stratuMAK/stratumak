@@ -453,6 +453,11 @@ Acknowledgement, once the subscription is in place and before its first update
 {"type":"subscribed","api":"pyvcp","instance":"<name>","func":"watch_state"}
 ```
 
+Every subscribe gets exactly one such answer, in the order the subscribes were
+sent. After the acknowledgement, every update for that `func` comes from the new
+subscription. Updates between a resubscribe and its acknowledgement may still be
+from the subscription it replaces.
+
 Update message:
 ```json
 {"type":"update","func":"watch_state","data":{"widget.id":{"value":3.14,"state":false,"index":-1,"disabled":false}}}
