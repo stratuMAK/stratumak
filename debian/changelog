@@ -1,3 +1,63 @@
+stratumak (0.1.7) UNRELEASED; urgency=medium
+
+  * BEHAVIOR CHANGE for the watch WebSocket: the server answers a subscribe
+    with {"type":"subscribed", api, instance, func} once the watch is in place,
+    before its first update, and a refused subscribe's error names api,
+    instance and func. The generated Python client's subscribe() returns at
+    that answer and raises on a refusal; the generated TypeScript client's
+    subscribe returns a Promise settled by it. gmi.ErrorChannel() raises
+    ConnectionError when no acknowledgement arrives within 30 s. Clients
+    generated from this release therefore need a server of this release;
+    clients that ignore unknown frames (vismach, pyvcp) are unaffected.
+  * BEHAVIOR CHANGE for persist: the `updated` stamp of an entry is set by the
+    server only and is above every earlier stamp of its namespace, also across
+    a restart or a clock step back. A caller's `updated` in set_entries is
+    ignored.
+  * BEHAVIOR CHANGE for HAL: unloading a module, removing a function from a
+    thread and stopping the threads return once every thread has completed a
+    cycle that started after the call, without a timeout; a thread that has
+    not finished a cycle for a second is reported once a second. They used to
+    give up after 100 to 200 ms and free memory a late servo cycle was still
+    using. A function entry taken off a thread is freed only past that
+    barrier (it could crash the servo thread), and every thread is waited
+    for, not only the first 32.
+  * BEHAVIOR CHANGE for task: on a machine whose emc-enable-in follows
+    user-enable-out late (estop latch, safety relay), an estop reset sent
+    before the estop has shown on emc-enable-in requests estop-off; it was
+    taken as already done and the late drop put the machine back into estop.
+    With the machine off, a low on emc-enable-in that may be task's own estop
+    arriving late is no longer latched on user-enable-out.
+  * BEHAVIOR CHANGE for pnptask: the settle time of a gripper counts from the
+    servo cycle that put its close output on the pin, not from the control
+    loop's write plus a fixed 2 ms. Settles after something the loop has
+    already seen (in position, picker released) are 2 ms shorter.
+  * task: a commanded estop is no longer reported as "External E-Stop
+    asserted" when the monitor looks between the request and the state change.
+  * task: stopping the module waits for a program still unwinding before the
+    interpreter is destroyed.
+  * task: with two instances in one process, M100-M199 and the tool table run
+    on the instance whose interpreter called them.
+  * halui: a pin that rose between the two reads of its edge check was missed;
+    each pin is read once per pass.
+  * API server: cancelling a subscription during a write (unsubscribe,
+    resubscribe, instance unloaded) no longer closes the client's connection
+    with all its other subscriptions, and a cancelled subscription is not
+    polled once more after a write that stalled on a slow client.
+  * Shutdown clears a HAL file's "lock all" before stopping the threads, and
+    stops them again after the [HAL]SHUTDOWN script.
+  * halscope: a capture is published with its length and generation in one
+    step; the reader could pair values of two captures or copy a buffer the
+    realtime side was writing.
+  * streamer: new pin streamer.N.received counts the samples a client has put
+    into the ring, so the client can wait for them before starting the threads.
+  * pnptask: a press sampled while an action runs (a tray reset during a
+    homing's mode switch) is served when the action ends, not 0.1 s later.
+  * linuxcnctop shows "Connected" at the server's subscribe acknowledgement;
+    linuxcnctop and halscope ignore the close of a socket a reconnect has
+    already replaced.
+
+ -- Sascha Ittner <sascha.ittner@modusoft.de>  Wed, 02 Dec 2026 13:30:04 +0100
+
 stratumak (0.1.6) UNRELEASED; urgency=medium
 
   * BEHAVIOR CHANGE for motion: a home-all sequence ends at a joint that failed
