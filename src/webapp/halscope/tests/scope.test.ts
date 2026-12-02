@@ -16,6 +16,7 @@ import { scopeStore, handleSampleFrame } from '../src/stores/scope';
 // as the server does, and swallows everything else ---
 
 class FakeWebSocket {
+  static instances: FakeWebSocket[] = [];
   binaryType = '';
   readyState = 0; // CONNECTING
   onopen: (() => void) | null = null;
@@ -23,6 +24,7 @@ class FakeWebSocket {
   onmessage: ((ev: unknown) => void) | null = null;
   onclose: (() => void) | null = null;
   constructor(public url: string) {
+    FakeWebSocket.instances.push(this);
     setTimeout(() => { this.readyState = 1; this.onopen?.(); }, 0);
   }
   send(data: string) {
@@ -183,6 +185,25 @@ afterEach(() => {
 });
 
 // --- Tests ---
+
+describe('connection', () => {
+  it('ignores the close of a socket that a later connect has replaced', async () => {
+    const old = FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
+    scopeStore.disconnect();
+    await scopeStore.connect();
+    const live = FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
+    expect(live).not.toBe(old);
+    expect(scopeStore.state.connected).toBe(true);
+
+    // The old socket reports its close only now, with the new one live.
+    old.onclose?.();
+    expect(scopeStore.state.connected).toBe(true);
+
+    // The live socket's own close still counts.
+    live.onclose?.();
+    expect(scopeStore.state.connected).toBe(false);
+  });
+});
 
 describe('trigger path', () => {
   it('setTrigger emits the exact JSON body from triggerConfig', async () => {

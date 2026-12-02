@@ -415,9 +415,11 @@ func TestWatchRateClamped(t *testing.T) {
 	})
 	c, _ := dialWatch(t, reg)
 
+	// The span starts before the subscribe, so before the first poll: every
+	// poll counted below lies inside it.
+	start := time.Now()
 	c.subscribe(wsSubscribe{Action: "subscribe", API: "r", Instance: "i", Func: "w", RateMS: 1})
 	_ = c.readText() // immediate first poll
-	start := time.Now()
 
 	// A ticker never fires faster than its period, so however the host
 	// schedules the push loop, the polls in a span are at most the span over
@@ -428,6 +430,33 @@ func TestWatchRateClamped(t *testing.T) {
 	if limit := int64(elapsed/minWatchRate) + 2; n > limit {
 		t.Errorf("%d polls in %v, at most %d with the %v floor: the rate floor is not being applied",
 			n, elapsed, limit, minWatchRate)
+	}
+}
+
+// TestNextTickRefusesACancelledSubscription: with a tick and the cancel both
+// pending, select may take the tick; the push loop must still not go on to
+// watch(), whose module an unload may have destroyed by then. Both are
+// pending before the call, so each round asks the question; without the
+// check a round passes with probability 1/2.
+func TestNextTickRefusesACancelledSubscription(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	tick := make(chan time.Time, 1)
+	for i := 0; i < 1000; i++ {
+		select {
+		case tick <- time.Time{}:
+		default: // still there from a round that took the cancel
+		}
+		if nextTick(ctx, tick) {
+			t.Fatalf("round %d: nextTick allowed a poll for a cancelled subscription", i)
+		}
+	}
+
+	// A standing subscription polls at its tick.
+	tick = make(chan time.Time, 1)
+	tick <- time.Time{}
+	if !nextTick(context.Background(), tick) {
+		t.Error("nextTick refused the tick of a standing subscription")
 	}
 }
 

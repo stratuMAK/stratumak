@@ -743,6 +743,20 @@ func watchRate(defaultRate time.Duration, rateMS int) time.Duration {
 	return max(time.Duration(rateMS)*time.Millisecond, minWatchRate)
 }
 
+// nextTick waits for the next poll of a push loop and reports whether the
+// subscription still stands. A tick and the cancel can both be pending -- a
+// write that stalled on a slow client returns after the unload stopped
+// waiting for the loop -- and select takes either, so the tick alone does not
+// allow a watch() call: the module behind it may be gone.
+func nextTick(ctx context.Context, tick <-chan time.Time) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-tick:
+		return ctx.Err() == nil
+	}
+}
+
 func (c *wsConn) pushLoop(ctx context.Context, apiName, instance, funcName string, rate time.Duration, watch WatchFunc, delta, events bool) {
 	// This runs in a goroutine spawned by handleSubscribe, so net/http's
 	// per-request panic recovery does NOT cover it. watch() calls into
@@ -789,55 +803,50 @@ func (c *wsConn) pushLoop(ctx context.Context, apiName, instance, funcName strin
 	// ticks every `rate`, so we log the first error of a streak and the
 	// recovery, not every tick. A watch error is transient (don't kill the sub).
 	errLogged := false
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			data, err := watch()
-			if err != nil {
-				if !errLogged {
-					c.handler.logger.Warn("watch push error — retrying",
-						"api", apiName, "instance", instance, "func", funcName, "error", err)
-					errLogged = true
-				}
-				continue
+	for nextTick(ctx, ticker.C) {
+		data, err := watch()
+		if err != nil {
+			if !errLogged {
+				c.handler.logger.Warn("watch push error — retrying",
+					"api", apiName, "instance", instance, "func", funcName, "error", err)
+				errLogged = true
 			}
-			if errLogged {
-				c.handler.logger.Info("watch push recovered",
-					"api", apiName, "instance", instance, "func", funcName)
-				errLogged = false
-			}
-			if data == nil {
-				// No data — skip this tick.
-				continue
-			}
-
-			// Skip if nothing changed since last send — a state only: an
-			// event batch is new even when it reads the same (see Events).
-			if !events && bytes.Equal(data, prevData) {
-				continue
-			}
-
-			sendData := data
-			if delta {
-				sendData = c.deltaEncode(data, &prevMap)
-				if sendData == nil {
-					continue // nothing changed
-				}
-			}
-
-			if err := c.writeUpdate(ctx, wsUpdate{
-				Type:     "update",
-				API:      apiName,
-				Instance: instance,
-				Func:     updateFunc,
-				Data:     sendData,
-			}); err != nil {
-				return // write failed or subscription superseded — connection dead
-			}
-			prevData = append(prevData[:0], data...)
+			continue
 		}
+		if errLogged {
+			c.handler.logger.Info("watch push recovered",
+				"api", apiName, "instance", instance, "func", funcName)
+			errLogged = false
+		}
+		if data == nil {
+			// No data — skip this tick.
+			continue
+		}
+
+		// Skip if nothing changed since last send — a state only: an
+		// event batch is new even when it reads the same (see Events).
+		if !events && bytes.Equal(data, prevData) {
+			continue
+		}
+
+		sendData := data
+		if delta {
+			sendData = c.deltaEncode(data, &prevMap)
+			if sendData == nil {
+				continue // nothing changed
+			}
+		}
+
+		if err := c.writeUpdate(ctx, wsUpdate{
+			Type:     "update",
+			API:      apiName,
+			Instance: instance,
+			Func:     updateFunc,
+			Data:     sendData,
+		}); err != nil {
+			return // write failed or subscription superseded — connection dead
+		}
+		prevData = append(prevData[:0], data...)
 	}
 }
 
@@ -858,30 +867,25 @@ func (c *wsConn) pushLoopBinary(ctx context.Context, funcName string, rate time.
 	prefix := append([]byte(funcName), 0) // "func_name\0"
 	var sentGen uint64
 
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			payload, gen, err := watch()
-			if err != nil || payload == nil {
-				continue
-			}
-
-			// Skip if generation unchanged since last send
-			if gen > 0 && gen == sentGen {
-				continue
-			}
-
-			frame := make([]byte, len(prefix)+len(payload))
-			copy(frame, prefix)
-			copy(frame[len(prefix):], payload)
-
-			if err := c.writeSub(ctx, websocket.MessageBinary, frame); err != nil {
-				return // write failed or subscription superseded
-			}
-			sentGen = gen
+	for nextTick(ctx, ticker.C) {
+		payload, gen, err := watch()
+		if err != nil || payload == nil {
+			continue
 		}
+
+		// Skip if generation unchanged since last send
+		if gen > 0 && gen == sentGen {
+			continue
+		}
+
+		frame := make([]byte, len(prefix)+len(payload))
+		copy(frame, prefix)
+		copy(frame[len(prefix):], payload)
+
+		if err := c.writeSub(ctx, websocket.MessageBinary, frame); err != nil {
+			return // write failed or subscription superseded
+		}
+		sentGen = gen
 	}
 }
 

@@ -51,6 +51,10 @@ stmak_test.wait_stat(
 # ── joint 1 fails ────────────────────────────────────────────────────────────
 sets("j1-home-err", 1)
 start0 = getp("simdrv.0.pos-fb")
+# Joint 0 homes after joint 1 in the sequence, so it must not start at all
+# here: its homing starts are counted in the servo thread, from before the
+# sequence is started.
+homings0 = getp("sf.homings0.count")
 c.home(-1)
 
 # Joint 1 starts homing and gives up on the drive's error: its message is
@@ -68,8 +72,7 @@ while True:
 # failure. 1000 of them (a second of servo time, the whole homing run at the
 # drive's 20 mm/s several times over), counted in the servo thread however
 # the host schedules this script; a start of joint 0's homing is counted
-# there too, done or not.
-homings0 = getp("sf.homings0.count")
+# there too, done or not (from before the sequence, see above).
 cycles = getp("sf.cycles.count")
 deadline = time.monotonic() + 60.0 * stmak_test.scale()  # a hang guard
 while getp("sf.cycles.count") - cycles < 500:

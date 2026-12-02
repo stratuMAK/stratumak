@@ -83,15 +83,18 @@ jobs:
         STMAK_TEST_TIMEOUT_SCALE: "4"
       # A failing runtest fails the job: the suite's verdicts do not depend
       # on timing, so a failure here is a finding, not a casualty. The data
-      # race check below runs either way.
+      # race check below runs either way. -n keeps result and stderr of the
+      # tests that pass as well: the race detector reports into whatever
+      # file a test sends its stmakd's output to, and a test with a data
+      # race usually still passes.
       run: |
         cd src
-        ../scripts/rip-environment runtests -p
+        ../scripts/rip-environment runtests -n -p
     - name: Fail on any detected data race
       if: ${{ !cancelled() }}
       run: |
-        if grep -rl 'WARNING: DATA RACE' tests/ --include=server.log --include=result --include=stderr; then
-          echo "Data race(s) detected in runtests server logs" >&2
+        if grep -rl 'WARNING: DATA RACE' tests/ --include='*.log' --include=result --include=stderr; then
+          echo "Data race(s) detected in runtests logs" >&2
           exit 1
         fi
         echo "No data races detected"
@@ -101,7 +104,7 @@ jobs:
       with:
         name: nightly-stmak-race-logs
         path: |
-          tests/**/server.log
+          tests/**/*.log
           tests/**/result
           tests/**/stderr
         if-no-files-found: ignore
