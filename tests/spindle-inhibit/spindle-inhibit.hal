@@ -10,3 +10,24 @@ net j2pos joint.2.motor-pos-cmd => joint.2.motor-pos-fb
 
 net estop-out <= iocontrol.user-enable-out
 net estop-out => iocontrol.emc-enable-in
+
+# Test instruments, counted in the servo thread: si.cycles counts every other
+# servo cycle (charge_pump toggles once per cycle, updown counts its rising
+# edges); si.starts, si.turns and si.orients count each time the spindle is
+# switched on, its speed output leaves zero, and an orient is requested. "It
+# did not start" is then a count that stood still over a number of servo
+# cycles, and a start that is over again still counts.
+load charge_pump <si.tick>
+load comp <si.turning>
+load updown <si.cycles,si.starts,si.turns,si.orients>
+addf si.tick    servo-thread
+addf si.turning servo-thread
+addf si.cycles  servo-thread
+addf si.starts  servo-thread
+addf si.turns   servo-thread
+addf si.orients servo-thread
+net si-tick    si.tick.out             => si.cycles.countup
+net si-on      spindle.0.on            => si.starts.countup
+net si-speed   spindle.0.speed-out-abs => si.turning.in1
+net si-turning si.turning.out          => si.turns.countup
+net si-orient  spindle.0.orient        => si.orients.countup
