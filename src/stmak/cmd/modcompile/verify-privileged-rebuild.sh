@@ -35,6 +35,18 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "ok: $*"; }
 step() { echo; echo "== $* =="; }
 
+# What under the build cache does not belong to the build identity, although it
+# should. Root keeps the cache root, the staging directories and the lock file
+# (modcompile's prepareBuildCache: it writes and renames inside them, so their
+# owner must not be the build identity); everything else is where the compiler
+# works, and a file of another owner there means something privileged compiled.
+not_build_owned() {
+    find "$CACHE" ! -user "$BUILD_USER" \
+        ! -path "$CACHE" ! -path "$CACHE/.lock" \
+        ! -path "$CACHE/staging" ! -path "$CACHE/staging/cmod" \
+        -print 2>/dev/null | head -5
+}
+
 [ "$(id -u)" = 0 ] || fail "run this with sudo"
 
 command -v modcompile >/dev/null 2>&1 || fail "modcompile is not on PATH; is stratumak-dev installed?"
@@ -77,11 +89,17 @@ rm -rf "$CACHE"
 modcompile rebuild
 pass "rebuild completed"
 
-root_owned=$(find "$CACHE" ! -user "$BUILD_USER" -print 2>/dev/null | head -5)
+root_owned=$(not_build_owned)
 [ -z "$root_owned" ] || fail "files in $CACHE are not owned by $BUILD_USER, so something
       privileged wrote there:
 $root_owned"
-pass "everything under $CACHE belongs to $BUILD_USER: the compiler was not root"
+pass "everything the build works in under $CACHE belongs to $BUILD_USER: the compiler was not root"
+
+for d in "$CACHE" "$CACHE/staging" "$CACHE/staging/cmod"; do
+    [ "$(stat -c '%U:%G %a' "$d")" = "root:root 755" ] || fail "$d is $(stat -c '%U:%G %a' "$d"), want root:root 755:
+      root writes and renames inside it, so the build identity must not own it"
+done
+pass "the cache root and the staging directories are root's"
 
 [ -d "$CACHE/tree/stmak" ] || fail "$CACHE/tree/stmak missing; the scratch copy must be named stmak
       so that a \"stmak/generated/...\" include resolves"
@@ -197,7 +215,7 @@ nm -D --defined-only "$so" | grep -q cmod_abi_version \
     || fail "$so carries no cmod ABI stamp; the launcher will refuse it"
 pass "it carries the cmod ABI stamp"
 
-root_owned=$(find "$CACHE" ! -user "$BUILD_USER" -print 2>/dev/null | head -5)
+root_owned=$(not_build_owned)
 [ -z "$root_owned" ] || fail "the cmod compile left root-owned files in $CACHE:
 $root_owned"
 pass "the cmod compiler was not root either"
