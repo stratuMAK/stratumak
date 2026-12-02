@@ -553,14 +553,24 @@ func (t *Task) setState(state int32) error {
 		// The estop request goes out first (user-enable-out low), before the
 		// state says Estop and before the teardown -- 2.9's
 		// emcTaskSetState(ESTOP) also starts with emcAuxEstopOn(). The estop
-		// state follows emc-enable-in (monitor.checkEstop): committed while
-		// user-enable-out was still high, it read as an estop already cleared
-		// and turned into estop-reset by itself, and the EstopOn arriving
-		// after the teardown then dropped the machine back into estop, past
-		// an estop reset made in between (runtest task-machine-ui-disable).
+		// state follows emc-enable-in (monitor.checkEstop), so the request is
+		// tracked (beginEnableOutLocked) and the state below is committed in
+		// the same hold that ends it: the monitor neither takes a sample from
+		// before the request for an estop already cleared, nor the request
+		// itself, seen while the state still says On, for an external estop.
+		t.mu.Lock()
+		t.beginEnableOutLocked(true)
+		t.mu.Unlock()
 		_ = t.io.EstopOn()
+		estop, ok := sampleEnableIn(t.ioStat)
+		t.mu.Lock()
+		if ok {
+			t.noteEnableInLocked(estop)
+		}
+		t.endEnableOutLocked()
+	} else {
+		t.mu.Lock()
 	}
-	t.mu.Lock()
 
 	switch target {
 	case StateEstop:
@@ -608,22 +618,39 @@ func (t *Task) setState(state int32) error {
 		return nil
 
 	case StateEstopReset:
-		if t.state == StateEstopReset {
+		// Estop-reset is a no-op only when it has nothing to request. The
+		// state follows emc-enable-in, which shows estop-reset as long as it
+		// is high -- also while an estop request has not reached it yet (a
+		// relay or latch between user-enable-out and emc-enable-in): taken
+		// as done, that reset would leave user-enable-out low. 2.9's
+		// emcTaskSetState(ESTOP_RESET) sends emcAuxEstopOff() every time.
+		resetShown := t.state == StateEstopReset
+		if resetShown && !t.enableOut.phase.estopRequested() {
 			t.mu.Unlock()
 			return nil // idempotent
 		}
-		if t.state != StateEstop {
+		if !resetShown && t.state != StateEstop {
 			t.mu.Unlock()
 			// Message it like every other refused state change: with the
 			// client-side toast gone, a bare error here is fully invisible.
 			t.operatorError("Can't reset E-stop from the current state")
 			return ErrEstop
 		}
+		// Whether the estop being reset has reached emc-enable-in decides
+		// whether emc-enable-in going high from here on answers this reset
+		// (enableOutPhase): look before the request.
+		if estop, ok := t.sampleCurrentLocked(t.ioStat); ok {
+			t.noteEnableInLocked(estop)
+		}
 		// Request estop-off from IO (sets user-enable-out=1).
 		// The actual state transition only happens when emc-enable-in
 		// confirms it, matching 2.9's determineState() behavior.
+		t.beginEnableOutLocked(false)
 		t.mu.Unlock()
 		_ = t.io.EstopOff()
+		t.mu.Lock()
+		t.endEnableOutLocked()
+		t.mu.Unlock()
 		_ = t.io.LubeOff() // C++ emcTaskSetState(ESTOP_RESET) turns lube off
 		t.mu.Lock()
 		t.lubeOn = false
@@ -651,13 +678,14 @@ func (t *Task) setState(state int32) error {
 
 		// Check if IO confirms estop cleared (immediate HAL loopback case).
 		// If IO status is not available, trust that the monitor will handle it.
-		if t.ioStat != nil {
-			if st, err := t.ioStat.GetIOFullStatus(); err == nil && !st.Estop {
-				t.mu.Lock()
+		t.mu.Lock()
+		if estop, ok := t.sampleCurrentLocked(t.ioStat); ok {
+			t.noteEnableInLocked(estop)
+			if !estop && t.state == StateEstop {
 				t.state = StateEstopReset
-				t.mu.Unlock()
 			}
 		}
+		t.mu.Unlock()
 		return nil
 
 	case StateOff:
