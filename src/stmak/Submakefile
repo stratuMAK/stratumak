@@ -417,9 +417,48 @@ stmak-fmt-check:
 rt-effects-check: ../bin/modcompile
 	$(Q)$(TOP)/scripts/rt-effects-check.sh
 
+# go.mod.in has to pin every module the tree imports, with everything those
+# require.  The builds run with -mod=mod, and modcompile on an installed system
+# runs "go mod tidy" on a go.mod made from go.mod.in: an import that no listed
+# module provides is resolved to that module's NEWEST release at that moment,
+# with whatever Go version it asks for (paho.mqtt.golang v1.5.2 wanted Go 1.25
+# and stopped every build on trixie's 1.24, on installed 0.1.6 systems too).
+# Two checks on a built tree, where the generated sources exist:
+#   - the build left go.mod as it was copied from go.mod.in: it had nothing to
+#     complete;
+#   - "go mod tidy" would not change it either (tidy also counts the tests'
+#     imports, which no build does).  A go.sum difference is not one: go.sum
+#     is a build product.
+# With external modules in the tree go.mod carries their requirements as well
+# and the comparison does not apply.
+.PHONY: stmak-gomod-check
+stmak-gomod-check: | stmak/go.mod
+	$(Q)if [ -n "$$(find stmak/external -name go.deps 2>/dev/null)" ]; then \
+		echo "stmak-gomod-check: skipped, external modules are registered in this tree"; \
+		exit 0; \
+	fi; \
+	cd stmak; \
+	if ! cmp -s go.mod.in go.mod; then \
+		echo "stmak-gomod-check: the build completed go.mod; go.mod.in does not pin everything:" >&2; \
+		diff -u go.mod.in go.mod >&2; \
+		exit 1; \
+	fi; \
+	out=$$(GOTOOLCHAIN=local GOFLAGS=-mod=mod $(GO) mod tidy -diff 2>&1); rc=$$?; \
+	if [ $$rc -ne 0 ] && ! printf '%s\n' "$$out" | grep -q '^diff current/go\.'; then \
+		echo "stmak-gomod-check: go mod tidy failed:" >&2; \
+		printf '%s\n' "$$out" >&2; \
+		exit 1; \
+	fi; \
+	if printf '%s\n' "$$out" | grep -q '^diff current/go\.mod '; then \
+		echo "stmak-gomod-check: go mod tidy would change go.mod; put this into go.mod.in:" >&2; \
+		printf '%s\n' "$$out" | sed -n '/^diff current\/go\.mod /,/^diff current\/go\.sum /p' | grep -v '^diff current/go\.sum ' >&2; \
+		exit 1; \
+	fi; \
+	echo "stmak-gomod-check: go.mod.in pins every requirement"
+
 # Aggregate check used by CI.
 .PHONY: stmak-check
-stmak-check: stmak-test stmak-lint stmak-fmt-check
+stmak-check: stmak-gomod-check stmak-test stmak-lint stmak-fmt-check
 
 # Clean
 clean: stmak-clean
