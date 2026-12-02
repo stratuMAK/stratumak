@@ -308,6 +308,10 @@ type Task struct {
 	interpState InterpState
 	execState   ExecState
 
+	// enableOut is what task last requested on user-enable-out and what
+	// emc-enable-in has shown since (estopreq.go). Guarded by mu.
+	enableOut enableOutState
+
 	// Transactional mode restore: when ensureMode switches mode for a
 	// command (e.g. MDI from manual), the previous mode is saved here.
 	// After the command completes (MDI queue drained), mode is restored.

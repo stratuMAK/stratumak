@@ -181,57 +181,84 @@ func (m *monitor) haluiTick() {
 // force full shutdown (matching C milltask behavior).
 // If estop is cleared and machine is in estop state, transition to
 // estop-reset (matching determineState() returning ESTOP_RESET).
+//
+// Only a current sample counts: one taken while no request of task's own was
+// moving user-enable-out (enableOutState.gen). A request in flight is
+// committed by its owner -- a commanded estop is not an external one -- and a
+// sample from before a request says nothing about the pin after it.
 func (m *monitor) checkEstop() {
 	if m.ioStat == nil {
 		return
 	}
+	t := m.task
 
-	st, err := m.ioStat.GetIOFullStatus()
-	if err != nil {
-		return
+	t.mu.Lock()
+	estop, ok := t.sampleCurrentLocked(m.ioStat)
+	if !ok {
+		t.mu.Unlock()
+		return // a request in flight is committed by its owner; next tick
 	}
+	phase := t.enableOut.phase
+	t.noteEnableInLocked(estop)
 
-	if !st.Estop {
+	if !estop {
 		// emc-enable-in is HIGH — estop cleared.
 		// If we're in StateEstop, transition to EstopReset
 		// (matching 2.9's determineState() which returns ESTOP_RESET
 		// when io.aux.estop is false and motion is disabled).
-		m.task.mu.Lock()
-		if m.task.state == StateEstop {
-			m.task.state = StateEstopReset
-			m.task.mu.Unlock()
-			m.task.logger.Info("estop cleared by emc-enable-in — state now estop-reset")
+		// This holds even while task's last request was estop: with
+		// emc-enable-in not following user-enable-out (or not yet), the state
+		// shows estop-reset as in 2.9, and an estop reset still sends the
+		// estop-off (setState).
+		if t.state == StateEstop {
+			t.state = StateEstopReset
+			t.mu.Unlock()
+			t.logger.Info("estop cleared by emc-enable-in — state now estop-reset")
 		} else {
-			m.task.mu.Unlock()
+			t.mu.Unlock()
 		}
 		return
 	}
 
 	// External estop asserted — check if we need to react.
-	m.task.mu.Lock()
-	if m.task.state == StateEstop {
-		m.task.mu.Unlock()
+	if t.state == StateEstop {
+		t.mu.Unlock()
 		return // already in estop, nothing to do
 	}
-	wasEnabled := m.task.state == StateOn
+	wasEnabled := t.state == StateOn
 	// Commit the ENTIRE observable transition in this one hold, like the
 	// sibling setState(ESTOP) path — a reader must never see state=Estop
 	// with interpState still Reading and a populated MDI queue. (The values
 	// are provisional against a still-draining sequencer; the authoritative
 	// re-commit happens after the StartSequencer join below.)
-	m.task.state = StateEstop
-	m.task.interpState = InterpIdle
-	m.task.execState = ExecDone
-	m.task.mdiQueue = m.task.mdiQueue[:0]
-	m.task.taskCommand = ""
-	m.task.mdiGen++ // invalidate any pending finishMDI (R2)
-	m.task.stepping = false
-	m.task.floodOn = false
-	m.task.mistOn = false
-	m.task.mu.Unlock()
+	t.state = StateEstop
+	t.interpState = InterpIdle
+	t.execState = ExecDone
+	t.mdiQueue = t.mdiQueue[:0]
+	t.taskCommand = ""
+	t.mdiGen++ // invalidate any pending finishMDI (R2)
+	t.stepping = false
+	t.floodOn = false
+	t.mistOn = false
+	// Latch the estop on user-enable-out, so the machine stays in estop until
+	// an estop reset, when it drops an enable that task requested and saw
+	// come up (enableUp), or takes down a machine that was on. A low that may
+	// be task's own estop request arriving late, or a reset requested since
+	// and not yet answered, is left alone: latching it would override that
+	// reset. The request is ordered before any later one (beginEnableOutLocked
+	// does not wait here: gen was even and has not moved).
+	latch := phase == enableUp || (wasEnabled && !phase.estopRequested())
+	if latch {
+		t.beginEnableOutLocked(true)
+	}
+	t.mu.Unlock()
 
-	// Set user-enable-out=0 to match the detected state.
-	_ = m.task.io.EstopOn()
+	if latch {
+		_ = t.io.EstopOn()
+		t.mu.Lock()
+		t.endEnableOutLocked()
+		t.mu.Unlock()
+	}
 
 	if !wasEnabled {
 		// Machine was already off (EstopReset/Off) — emc-enable-in going
@@ -240,12 +267,12 @@ func (m *monitor) checkEstop() {
 		// returns ESTOP without any side effects. Logged because this is
 		// the one estop path with no teardown to make it visible — a stat
 		// reader that suddenly sees STATE_ESTOP needs this breadcrumb.
-		m.task.logger.Info("emc-enable-in low while machine off — state now estop")
+		t.logger.Info("emc-enable-in low while machine off — state now estop")
 		return
 	}
 
 	// Machine was ON — this is a real external estop event.
-	m.task.logger.Warn("external estop detected — forcing shutdown")
+	t.logger.Warn("external estop detected — forcing shutdown")
 
 	// Full estop-off teardown, shared with commanded estop/off (machineShutdown)
 	// so this can no longer drift from it (it previously omitted the lube-off and
@@ -254,13 +281,13 @@ func (m *monitor) checkEstop() {
 	// command stuck in EnqueueCmd backpressure); the interp-reset cleanup runs
 	// WITH cmdMu so it cannot race a command that owns the interpreter.
 	o := fullShutdownOpts(emcAbortAuxEstop, "external estop")
-	m.task.stopSignals(o)
+	t.stopSignals(o)
 
-	m.task.cmdMu.Lock()
-	m.task.finishShutdown(o)
-	m.task.cmdMu.Unlock()
+	t.cmdMu.Lock()
+	t.finishShutdown(o)
+	t.cmdMu.Unlock()
 
-	m.task.operatorError("External E-Stop asserted")
+	t.operatorError("External E-Stop asserted")
 }
 
 // errorStop is the shared trip body of the monitor error checks

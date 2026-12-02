@@ -814,11 +814,6 @@ func TestProgramOpen_AnyModeAnyState(t *testing.T) {
 	}
 }
 
-// The loaded program survives an estop (and the machine-off that shares its
-// teardown): 2.9 closes the interpreter's file handle on abort but keeps
-// emcStatus->task.file, and re-opens it on the next run. Clearing it here left
-// every UI without a title, without a run gate, and without a way back but
-// re-opening the file by hand.
 // estopOrderIO notes the task state at the estop request.
 type estopOrderIO struct {
 	*mockIO
@@ -857,6 +852,11 @@ func TestSetState_EstopRequestBeforeState(t *testing.T) {
 	}
 }
 
+// The loaded program survives an estop (and the machine-off that shares its
+// teardown): 2.9 closes the interpreter's file handle on abort but keeps
+// emcStatus->task.file, and re-opens it on the next run. Clearing it here left
+// every UI without a title, without a run gate, and without a way back but
+// re-opening the file by hand.
 func TestSetState_EstopKeepsLoadedProgram(t *testing.T) {
 	dir := t.TempDir()
 	pathres.SetDefaultForTest(t, dir)
