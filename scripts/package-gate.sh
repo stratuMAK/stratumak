@@ -58,7 +58,8 @@ stage_extgomod() {
     # go.mod.in and runs "go mod tidy" and the build with GOTOOLCHAIN=local, on
     # the distribution's Go: this is where a go.mod.in that lets a requirement
     # float to a release needing a newer Go fails. Nothing else builds from
-    # the packaged sources.
+    # the packaged sources. CI runs it in package-minimal, on an install of
+    # the packages' Depends only, so a build dependency missing there shows.
     sh src/stmak/cmd/modcompile/verify-privileged-rebuild.sh
 }
 

@@ -83,6 +83,14 @@ Provides: linuxcnc-dev, linuxcnc-uspace-dev
 # processes it and never defines the variable — dpkg-gencontrol then warned and
 # dropped it, i.e. the line only ever looked like a dependency. python3 itself
 # still arrives through python3-serial.
+#
+# modcompile rebuilds stmakd on the installed system (add-gomod, rm-gomod,
+# rebuild), from the sources and headers this package ships, so what that
+# build needs is a dependency here and not only a Build-Depends:
+# libboost-dev for interp_base.hh (boost/noncopyable.hpp, compiled into the
+# task module's interpreter shim), ca-certificates for the Go module download
+# (golang-go only suggests it). The package-minimal CI job runs that rebuild
+# on an install of nothing but the packages' Depends.
 Depends:
     ${misc:Depends},
     ${shlibs:Depends},
@@ -90,6 +98,8 @@ Depends:
     python3-serial,
     build-essential,
     golang-go,
+    libboost-dev,
+    ca-certificates,
     @MAIN_PACKAGE_NAME@ (= ${binary:Version}),
     udev,
     @YAPPS_RUNTIME@

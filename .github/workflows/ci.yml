@@ -505,12 +505,72 @@ jobs:
         eatmydata debian/configure
         eatmydata apt-get --yes --quiet build-dep .
         eatmydata bash scripts/package-gate.sh build
-    - name: Gate stages (contents, lintian, install, smoke, extcomp, extgomod)
+    - name: Gate stages (contents, lintian, install, smoke, extcomp)
       env:
         DEBIAN_FRONTEND: noninteractive
       run: |
         set -e
-        bash scripts/package-gate.sh contents lintian install smoke extcomp extgomod
+        bash scripts/package-gate.sh contents lintian install smoke extcomp
+    # For package-minimal: the two packages a machine that builds modules has.
+    - name: Collect the packages for the minimal-install job
+      run: |
+        set -e
+        mkdir -p gate-debs
+        cp -v ../stratumak_*.deb ../stratumak-dev_*.deb gate-debs/
+    - name: Upload the packages for the minimal-install job
+      uses: actions/upload-artifact@v4
+      with:
+        name: package-gate-debs
+        path: gate-debs
+        if-no-files-found: error
+        retention-days: 3
+
+  # The installed modcompile rebuilds stmakd from the sources stratumak-dev
+  # ships (rebuild, add-gomod, rm-gomod). package-gate cannot show whether the
+  # packages' Depends are enough for that: its container has every
+  # Build-Depends. This job installs the two packages into a bare
+  # debian:trixie, without recommends, and runs the rebuilds there, on the
+  # distribution's Go with GOTOOLCHAIN=local as modcompile sets it. A header
+  # or tool that only a Build-Depends brings (libboost-dev was one) or a
+  # go.mod.in that lets a requirement float to a release needing a newer Go
+  # (paho.mqtt.golang, 0.1.6) fails here.
+  package-minimal:
+    needs: package-gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      github.event_name == 'workflow_dispatch'
+    container:
+      image: debian:trixie
+      # As package-gate: SETFCAP for the postinst and the rebuilt server's
+      # capabilities, the rest so that a binary carrying them can be executed.
+      options: >-
+        --cpus=2 --cap-add=IPC_OWNER --cap-add=SETFCAP
+        --cap-add=NET_ADMIN --cap-add=NET_RAW --cap-add=BPF
+        --cap-add=IPC_LOCK --cap-add=SYS_RESOURCE --cap-add=SYS_NICE
+        --cap-add=SYS_RAWIO --cap-add=PERFMON --cap-add=SYS_ADMIN
+        --cap-add=DAC_OVERRIDE
+    steps:
+    # No git in the container: checkout falls back to the REST API, which is
+    # enough for the two scripts used below.
+    - uses: actions/checkout@v7
+    - uses: actions/download-artifact@v4
+      with:
+        name: package-gate-debs
+        path: gate-debs
+    - name: Install the packages with their Depends only
+      env:
+        DEBIAN_FRONTEND: noninteractive
+      run: |
+        set -e
+        set -x
+        apt-get --quiet update
+        apt-get --yes --quiet install --no-install-recommends ./gate-debs/*.deb
+    - name: Rebuild stmakd with an external module (extcomp, extgomod)
+      run: |
+        set -e
+        bash scripts/package-gate.sh extcomp extgomod
 
   package-arch:
     runs-on: ${{ matrix.runner }}
