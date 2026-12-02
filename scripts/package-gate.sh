@@ -10,6 +10,8 @@
 #   install   apt-get install the built debs           (needs root)
 #   smoke     run debian/tests/stmak-test as an unprivileged user
 #   extcomp   modcompile --install a scratch .comp     (needs root)
+#   extgomod  modcompile rebuild / add-gomod / rm-gomod of a scratch Go
+#             module on the installed packages         (needs root, network)
 #
 # Local iteration: after a full `build`, packaging-metadata changes re-verify
 # in minutes with `dpkg-buildpackage -nc` before re-running later stages.
@@ -51,9 +53,18 @@ stage_extcomp() {
     rm -rf "$tmp"
 }
 
+stage_extgomod() {
+    # The installed modcompile makes its build tree's go.mod from the shipped
+    # go.mod.in and runs "go mod tidy" and the build with GOTOOLCHAIN=local, on
+    # the distribution's Go: this is where a go.mod.in that lets a requirement
+    # float to a release needing a newer Go fails. Nothing else builds from
+    # the packaged sources.
+    sh src/stmak/cmd/modcompile/verify-privileged-rebuild.sh
+}
+
 [ $# -ge 1 ] || { grep '^#   ' "$0"; exit 2; }
 stages="$*"
-[ "$stages" = "all" ] && stages="build contents lintian install smoke extcomp"
+[ "$stages" = "all" ] && stages="build contents lintian install smoke extcomp extgomod"
 for s in $stages; do
     echo "=== gate stage: $s"
     "stage_$s"

@@ -505,12 +505,12 @@ jobs:
         eatmydata debian/configure
         eatmydata apt-get --yes --quiet build-dep .
         eatmydata bash scripts/package-gate.sh build
-    - name: Gate stages (contents, lintian, install, smoke, extcomp)
+    - name: Gate stages (contents, lintian, install, smoke, extcomp, extgomod)
       env:
         DEBIAN_FRONTEND: noninteractive
       run: |
         set -e
-        bash scripts/package-gate.sh contents lintian install smoke extcomp
+        bash scripts/package-gate.sh contents lintian install smoke extcomp extgomod
 
   package-arch:
     runs-on: ${{ matrix.runner }}
