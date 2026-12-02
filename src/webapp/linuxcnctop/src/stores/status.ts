@@ -139,18 +139,21 @@ export const statusStore = {
     // From here a close (also the one a refused subscribe makes) schedules
     // the reconnect.
     c.onClose = () => {
+      // The close of a socket that a later connect already replaced says
+      // nothing about the current one.
+      if (watchClient !== c) return;
       state.watchOk = false;
       state.watchStale = true;
       scheduleWatchReconnect();
     };
     watchReconnectActive = false;
-    state.watchOk = true;
     try {
       await this.subscribe();
     } catch {
       return; // the socket is closed: onClose scheduled the reconnect, backoff kept
     }
     // Reconnected once the server has the subscription in place.
+    state.watchOk = true;
     watchReconnectDelay = WATCH_RECONNECT_MIN_MS;
     state.watchReconnecting = false;
     state.error = '';

@@ -280,7 +280,9 @@ async function connect() {
     const c = new HalscopeWatchClient(getWsUrl());
     wsClient = c;
     await c.connect();
-    c.onClose = onWsClose;
+    // The close of a socket that a later connect already replaced says
+    // nothing about the current one.
+    c.onClose = () => { if (wsClient === c) onWsClose(); };
 
     // Live once the server has both subscriptions in place (state updates
     // and sample data): from the acknowledgements on, every change arrives.
@@ -297,6 +299,8 @@ async function connect() {
     // A refused subscribe leaves the socket open: close it, and retry the
     // whole connection with backoff (the module may not be loaded yet).
     wsClient?.close();
+    wsClient = null;
+    configSynced = false;
     scheduleReconnect();
   }
 }
