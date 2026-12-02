@@ -7,6 +7,10 @@ export class FakeWebSocket {
   /** How the next sockets answer a subscribe, as the server does: an
    *  acknowledgement, or (set to a message) a refusal naming it. */
   static refuse: string | null = null;
+  /** Set: the next sockets keep the answer to a subscribe back until the
+   *  test delivers it with answerSubscribes(). */
+  static holdAnswers = false;
+  private heldAnswers: string[] = [];
 
   url: string;
   readyState = 0; // CONNECTING
@@ -33,9 +37,18 @@ export class FakeWebSocket {
       const answer = FakeWebSocket.refuse === null
         ? { type: 'subscribed', ...names }
         : { type: 'error', message: FakeWebSocket.refuse, ...names };
+      if (FakeWebSocket.holdAnswers) {
+        this.heldAnswers.push(JSON.stringify(answer));
+        return;
+      }
       // Answered on a later turn, as a frame read off the socket is.
       queueMicrotask(() => this.onmessage?.({ data: JSON.stringify(answer) }));
     }
+  }
+
+  /** Deliver the subscribe answers held back under holdAnswers. */
+  answerSubscribes() {
+    for (const a of this.heldAnswers.splice(0)) this.onmessage?.({ data: a });
   }
 
   close() {
@@ -84,6 +97,7 @@ export class FakeWebSocket {
 export function installStubs() {
   FakeWebSocket.instances.length = 0;
   FakeWebSocket.refuse = null;
+  FakeWebSocket.holdAnswers = false;
   vi.stubGlobal('fetch', async () => ({
     ok: true,
     status: 200,

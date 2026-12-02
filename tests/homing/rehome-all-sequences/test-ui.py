@@ -85,15 +85,17 @@ except Exception:
 # mid-sequence, dropping all-homed returns motion to FREE and the stale
 # sequence resumes on its own. Joint 1 is in sequence 1, the first sequence a
 # frozen FSM would have gone on to.
+# A resumed sequence starts joint 1 homing, which the servo thread counts
+# even if it has not finished. Counted from before the unhome: the resume
+# comes in the servo cycles right after it, which may be before this script
+# has seen the joint unhomed.
+homings = stmak_test.getp("rh.homings.count")
 c.unhome(1)
 stmak_test.wait_stat(s, lambda st: homed() == [True, False, True],
                      "joint 1 unhomed",
                      detail=lambda st: "homed=%s" % (homed(),))
-# A frozen FSM resumes in the servo cycles right after the unhome; 1000 of
-# them (a second of servo time) is far past that, counted in the servo thread
-# however the host schedules this script. A resumed sequence starts joint 1
-# homing, which is counted even if it has not finished.
-homings = stmak_test.getp("rh.homings.count")
+# 1000 servo cycles (a second of servo time) is far past the resume, counted
+# in the servo thread however the host schedules this script.
 cycles = stmak_test.getp("rh.cycles.count")
 stmak_test.wait_until(lambda: stmak_test.getp("rh.cycles.count") - cycles >= 500,
                       "1000 servo cycles to pass")

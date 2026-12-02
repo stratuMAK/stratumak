@@ -246,6 +246,45 @@ describe('connection loss', () => {
     expect(store.state.watchReconnecting).toBe(false);
   });
 
+  it('counts as connected at the acknowledgement of the subscribe, not at the open socket', async () => {
+    FakeWebSocket.holdAnswers = true;
+    const { statusStore: store } = await import('../src/stores/status');
+    void store.connect();
+    await flushMicrotasks();
+    const ws = FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
+    ws.open();
+    await flushMicrotasks();
+    // The subscribe is out, its answer is not in yet.
+    expect(ws.sentJson().filter(m => m.action === 'subscribe')).toHaveLength(1);
+    expect(store.state.watchOk).toBe(false);
+
+    ws.answerSubscribes();
+    await flushMicrotasks();
+    expect(store.state.watchOk).toBe(true);
+  });
+
+  it('ignores the close of a socket that a reconnect has replaced', async () => {
+    vi.useFakeTimers();
+    const { store, ws } = await connectStore();
+    ws.serverClose();
+    await vi.advanceTimersByTimeAsync(1000);
+    const next = FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
+    expect(next).not.toBe(ws);
+    next.open();
+    await flushMicrotasks();
+    next.pushStat(makeStat());
+    expect(store.state.watchOk).toBe(true);
+    const sockets = FakeWebSocket.instances.length;
+
+    // The old socket reports its close once more, after the new one is live.
+    ws.onclose?.();
+    expect(store.state.watchOk).toBe(true);
+    expect(store.state.watchStale).toBe(false);
+    expect(store.state.watchReconnecting).toBe(false);
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(FakeWebSocket.instances).toHaveLength(sockets);
+  });
+
   it('clears stale on the first frame even while frozen', async () => {
     vi.useFakeTimers();
     const { store, ws } = await connectStore();

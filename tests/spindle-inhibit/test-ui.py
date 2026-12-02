@@ -15,7 +15,6 @@ spindle-scale override was switched off.
 """
 
 import subprocess
-import time
 
 import gmi
 import stmak_test
@@ -72,6 +71,29 @@ def expect(label, on, speed, enabled):
     print("ok: %s" % label)
 
 
+def counts():
+    """(starts, turns, orients) counted in the servo thread, see the .hal."""
+    return tuple(stmak_test.getp("si.%s.count" % n) for n in ("starts", "turns", "orients"))
+
+
+def servo_cycles(n=1000):
+    """Let n servo cycles pass, counted in the servo thread however the host
+    schedules this script (si.cycles counts every other one). They start
+    after the call, so each of them ran with everything set before it."""
+    c0 = stmak_test.getp("si.cycles.count")
+    stmak_test.wait_until(lambda: stmak_test.getp("si.cycles.count") - c0 >= n // 2 + 1,
+                          "%d servo cycles to pass" % n)
+
+
+def expect_quiet(label, before):
+    """Nothing started, turned or oriented since `before` was read, a second
+    of servo time after the last thing done."""
+    servo_cycles()
+    now = counts()
+    if now != before:
+        stmak_test.fail("%s: starts/turns/orients went %r -> %r" % (label, before, now))
+
+
 # --- baseline -------------------------------------------------------------
 c.mdi("M3 S1000")
 c.wait_complete()
@@ -90,8 +112,9 @@ except Exception:
 expect("M3 refused while start-inhibit is set", False, 0.0, False)
 
 # ...and releasing the pin must not spin it up: nothing was ever started.
+before = counts()
 pin_set("spindle.0.start-inhibit", False)
-time.sleep(0.3)  # give the servo cycle a chance to restart it, if it would
+expect_quiet("spindle stays stopped after start-inhibit is released", before)
 expect("spindle stays stopped after start-inhibit is released", False, 0.0, False)
 
 # --- start-inhibit stops a spindle that is already running -----------------
@@ -107,8 +130,9 @@ stmak_test.wait_until(
 print("ok: start-inhibit stops a running spindle")
 
 # The dangerous case the old inhibit had: dropping the pin must NOT restart it.
+before = counts()
 pin_set("spindle.0.start-inhibit", False)
-time.sleep(0.3)  # give the servo cycle a chance to restart it, if it would
+expect_quiet("spindle stays stopped after the pin drops", before)
 expect("spindle stays stopped after the pin drops", False, 0.0, False)
 
 # --- the old inhibit still masks speed, and now survives SS off ------------
@@ -122,9 +146,10 @@ print("ok: spindle.0.inhibit masks the speed")
 
 # Before the fix this ANDed against SS_ENABLED, so turning spindle override
 # off silently disabled the inhibit and the spindle came back to full speed.
+before = counts()
 c.set_spindle_override(False)
 c.wait_complete()
-time.sleep(0.3)  # give the servo cycle a chance to restart it, if it would
+expect_quiet("spindle.0.inhibit holds with spindle override disabled", before)
 if spindle_state()[1] != 0.0:
     stmak_test.fail("spindle.0.inhibit stopped working with spindle override "
                     "disabled: speed-out=%r" % (spindle_state()[1],))
@@ -153,10 +178,12 @@ def orient_state():
 
 
 def expect_orient(label, orient, brake):
-    got = orient_state()
+    # The pins follow in the servo thread: waited for, as in expect().
     want = (orient, brake)
-    if got != want:
-        stmak_test.fail("%s: expected orient/brake %r, got %r" % (label, want, got))
+    try:
+        stmak_test.wait_until(lambda: orient_state() == want, label)
+    except stmak_test.Timeout:
+        stmak_test.fail("%s: expected orient/brake %r, got %r" % (label, want, orient_state()))
     print("ok: %s" % label)
 
 
@@ -170,12 +197,13 @@ c.wait_complete()
 expect_orient("M5 cancels the orient and engages the brake", False, True)
 
 pin_set("spindle.0.start-inhibit", True)
+before = counts()
 try:
     c.mdi("M19 R0")
     c.wait_complete()
 except Exception:
     pass  # refusal may surface as an error; the pins are what decide
-time.sleep(0.3)  # give the servo cycle a chance to act on it, if it would
+expect_quiet("M19 refused while start-inhibit is set", before)
 expect_orient("M19 refused while start-inhibit is set", False, True)
 pin_set("spindle.0.start-inhibit", False)
 
