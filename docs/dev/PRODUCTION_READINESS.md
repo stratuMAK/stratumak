@@ -1,6 +1,8 @@
 # stratuMAK Production Readiness
 
-Goal: prototype machines can be delivered to customers. Assumptions:
+Goal: machines can be delivered to customers and run in production. Reached for
+the first machines: several run in production as of 2026-12 (see the Status
+section of the top-level README). The open items below remain open. Assumptions:
 
 - Short access paths exist to debug/fix issues in the field (observability + deployment story required).
 - All hard functional safety (protection of human life/health) is handled by **external certified hardware**.
