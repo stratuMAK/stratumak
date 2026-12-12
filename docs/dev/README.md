@@ -22,6 +22,7 @@ put together, where the code lives, and what the rules are for changing it.
 | Document | What it is |
 |---|---|
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Contributor orientation: the single-process model, the HAL and GMI planes, the component model, the RT rules, startup, build and test gates, and the seams still under migration. |
+| [CODING_RULES.md](CODING_RULES.md) | Which language where, what the tools check, and the rules no tool checks. Goes with the top-level `CONTRIBUTING.md`. |
 | [PRODUCTION_READINESS.md](PRODUCTION_READINESS.md) | The master ledger: per-submodule verification matrix, tier assignment, design rulings, open gaps, status log. Everything else in this directory hangs off it. |
 | [RT_HARDENING_CHECKLIST.md](RT_HARDENING_CHECKLIST.md) | Hard-RT correctness for the mixed Go/C process — Go-scheduler isolation, forbidden calls in the RT path, memory locking/prefault, deadline-miss handling, jitter soaks. Owns the RT correctness of the inherited C that the readiness matrix defers. |
 | [SAFETY_BOUNDARY.md](SAFETY_BOUNDARY.md) | Where the boundary lies between stratuMAK software and machine functional safety. Draft, 2026-07-22. |

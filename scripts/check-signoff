@@ -1,0 +1,33 @@
+#!/bin/bash
+# check-signoff <base>..<head>
+#
+# Every commit of the range carries a Signed-off-by trailer of its author or
+# its committer (CONTRIBUTING.md, "Licence and sign-off").  Merge commits are
+# not checked: they bring in commits that are checked themselves.
+#
+# Locally:  scripts/check-signoff origin/main..HEAD
+
+set -u
+export LC_ALL=C
+
+range=${1:?usage: check-signoff <base>..<head>}
+
+commits=$(git rev-list --no-merges "$range") || exit 2
+
+bad=0
+for c in $commits; do
+    author=$(git show -s --format='%ae' "$c" | tr '[:upper:]' '[:lower:]')
+    committer=$(git show -s --format='%ce' "$c" | tr '[:upper:]' '[:lower:]')
+    signers=$(git show -s --format='%(trailers:key=Signed-off-by,valueonly)' "$c" |
+        sed -n 's/.*<\([^>]*\)>.*/\1/p' | tr '[:upper:]' '[:lower:]')
+    if ! printf '%s\n' "$signers" | grep -q -x -F -e "$author" -e "$committer"; then
+        echo "no Signed-off-by of the author or committer: $(git show -s --format='%h %s' "$c")" >&2
+        bad=1
+    fi
+done
+
+if [ "$bad" -ne 0 ]; then
+    echo "check-signoff: add the line with 'git commit -s' (see CONTRIBUTING.md)" >&2
+    exit 1
+fi
+echo "check-signoff: $(printf '%s\n' "$commits" | grep -c .) commit(s) signed off"
