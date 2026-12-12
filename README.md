@@ -396,11 +396,14 @@ See individual source file headers for per-file license and copyright details.
 
 ## Status
 
-**Lab-prototype stage.** stratuMAK has completed the automated half of a structured
-production-readiness program and is moving onto supervised prototype machines.
-Not yet suitable for unattended production use.
+**In production use — early stage (0.x).** stratuMAK runs machines in
+production today: 3- and 5-axis milling machines, a pick-and-place coating cell
+and a non-CNC process plant, most of them on EtherCAT, one on a Raspberry Pi 5.
+These first deployments were commissioned by the maintainers. The project is
+young: interfaces still change between 0.x releases, and the installed base is
+small. Integrators and contributors who want to build on it are welcome.
 
-What stands behind that:
+What stands behind that, besides the machines:
 
 - **Systematic review.** Every subsystem went through a phased, per-module
   review: independent adversarial AI passes cross-checked against the LinuxCNC
@@ -429,12 +432,19 @@ Known limitations — read before deploying:
 - **Safety.** stratuMAK is not a safety component. Operator protection must be
   implemented in certified external hardware, independent of this software —
   see [SAFETY_BOUNDARY.md](docs/dev/SAFETY_BOUNDARY.md).
-- **Pending.** The review program's final human sign-off pass runs alongside
-  lab deployment; a 15 h on-machine EtherCAT soak is documented above, with a
-  multi-day certification soak still to come.
+- **Field coverage.** Mesa/hostmot2 hardware, stepper configurations with a
+  base thread and lathes have not yet run on a production machine.
+- **Pending.** The review program's final human sign-off pass is still open
+  for part of the module matrix. A 15 h on-machine EtherCAT soak is documented
+  above; a formal multi-day certification soak has not been run — the
+  production machines supply that runtime instead.
 - **Deferred subsystems.** GladeVCP/QtVCP UIs are not ported — the migration is
   specified but not implemented; some shipped example configurations still await
   migration to the stratuMAK model.
+- **Non-trivial kinematics.** Inherited from LinuxCNC unchanged: the planner
+  limits motion in Cartesian space only, so joint limits are not enforced
+  through the kinematics. A rework is planned; until then, non-trivial
+  kinematics is not recommended for production.
 
 The scope of this architectural migration — touching hundreds of files across
 real-time control, build system, HAL drivers, and UI — would not have been
