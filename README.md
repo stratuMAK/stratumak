@@ -326,11 +326,17 @@ additional configuration.
 
 ## Contributing
 
+Contributions are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) says how a change
+gets in: the checks to run, what a pull request needs, the hardware test, the
+licence terms and the sign-off.
+
 [docs/dev/ARCHITECTURE.md](docs/dev/ARCHITECTURE.md) is the orientation
-document for contributors: how the single process is put together, the two
-inter-module planes (HAL and GMI), the component model, the real-time rules and
-how they are enforced, the startup sequence, the build order, the CI gates, and
-an honest list of the seams that are still mid-migration.
+document: how the single process is put together, the two inter-module planes
+(HAL and GMI), the component model, the real-time rules and how they are
+enforced, the startup sequence, the build order, the CI gates, and an honest
+list of the seams that are still mid-migration.
+[docs/dev/CODING_RULES.md](docs/dev/CODING_RULES.md) has the language policy
+and the rules the tools do not check.
 
 ## Multi-Instance Demo
 

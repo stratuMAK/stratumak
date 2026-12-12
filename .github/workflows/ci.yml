@@ -415,6 +415,23 @@ jobs:
     - name: Static checks (stmak-owned shell + C, man pages)
       run: ./scripts/check-static
 
+  # Every commit of a pull request carries its author's Signed-off-by
+  # (CONTRIBUTING.md, "Licence and sign-off").
+  signoff:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        ref: ${{ github.event.pull_request.head.sha }}
+        fetch-depth: 0
+    - name: Signed-off-by on every commit
+      env:
+        BASE: ${{ github.event.pull_request.base.sha }}
+        HEAD: ${{ github.event.pull_request.head.sha }}
+      run: ./scripts/check-signoff "$BASE..$HEAD"
+
   htmldocs:
     needs: ci-image
     runs-on: ubuntu-24.04

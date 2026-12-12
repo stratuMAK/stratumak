@@ -666,14 +666,6 @@ the per-module verification matrix and open items are in
 | Add a UI | `src/webapp/` with a generated TS client, or any language with a generated client |
 | Add a machine test | `tests/<name>/` with `test.hal`/`test.sh` + `expected` |
 
-Conventions:
-
-- C follows `src/CodingStyle` (4-space indent, K&R braces) — the inherited
-  LinuxCNC style.
-- Go is standard: `gofmt`, the standard golangci-lint set clean, no global
-  errcheck suppressions.
-- Comments explain *why*, and cite the finding ID or design section they came
-  from where one exists (`// See ADS_REVIEW_FINDINGS.md A7`). Those citations
-  are load-bearing — [docs/dev/README.md](README.md) explains the convention.
-- Match the surrounding code's density and idiom rather than importing a
-  different house style into a file.
+Conventions: [CODING_RULES.md](CODING_RULES.md) has the language policy, what
+the tools check, and the rules they do not. How to submit the change is in
+[CONTRIBUTING.md](../../CONTRIBUTING.md).
