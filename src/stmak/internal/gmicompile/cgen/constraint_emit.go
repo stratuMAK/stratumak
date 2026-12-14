@@ -1,5 +1,5 @@
 // Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
-// License: GPL Version 2
+// SPDX-License-Identifier: GPL-2.0-or-later
 // constraintEmitter generates Go validation of IDL @constraints for the REST
 // dispatch wrappers. The checks run after a request is unmarshaled and before
 // the callback is invoked, returning an *apiserver.ValidationError (rendered as

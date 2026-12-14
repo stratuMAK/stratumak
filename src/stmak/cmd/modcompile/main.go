@@ -1,5 +1,5 @@
 // Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
-// License: GPL Version 2
+// SPDX-License-Identifier: GPL-2.0-or-later
 // modcompile compiles .comp files into cmod .so plugins for stmakd,
 // and manages the package registry for compiled-in Go modules.
 //

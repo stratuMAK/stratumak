@@ -1,5 +1,5 @@
 // Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
-// License: GPL Version 2
+// SPDX-License-Identifier: GPL-2.0-only
 // Package inifile provides a parser for the LinuxCNC INI file format.
 //
 // The LinuxCNC INI format supports:

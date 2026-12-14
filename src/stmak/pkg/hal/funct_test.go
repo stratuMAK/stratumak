@@ -1,5 +1,5 @@
 // Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
-// License: GPL Version 2
+// SPDX-License-Identifier: GPL-2.0-or-later
 
 // Tests for the realtime half of pkg/hal: exporting a C cyclic function and the
 // RT-hardened allocation the function walks (docs/dev/GOMOD_RT_DESIGN.md).

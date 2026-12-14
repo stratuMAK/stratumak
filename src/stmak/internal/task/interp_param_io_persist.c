@@ -1,5 +1,5 @@
 // Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
-// License: GPL Version 2
+// SPDX-License-Identifier: GPL-2.0-only
 //
 // interp_param_io_persist.c — bridges interp_param_io_t to persist_callbacks_t.
 // This is compiled as part of the Go task package (cgo).

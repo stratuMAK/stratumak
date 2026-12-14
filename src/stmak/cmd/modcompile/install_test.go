@@ -1,5 +1,5 @@
 // Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
-// License: GPL Version 2
+// SPDX-License-Identifier: GPL-2.0-or-later
 
 // Tests for the privileged install path: the refusals installStaged makes at
 // the trust boundary, the setcap-before-rename ordering, the staging

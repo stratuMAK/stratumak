@@ -1,5 +1,5 @@
 // Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
-// License: GPL Version 2
+// SPDX-License-Identifier: GPL-2.0-or-later
 
 // External GMI APIs: IDL files that live outside the stratuMAK tree, typically
 // in a machine configuration next to the component that provides the API.

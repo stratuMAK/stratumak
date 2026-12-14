@@ -1,5 +1,5 @@
 // Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
-// License: GPL Version 2
+// SPDX-License-Identifier: GPL-2.0-or-later
 
 // Package lineedit implements the interactive line editing that halcmd's
 // prompt needs: cursor movement, emacs-style editing keys, command history and

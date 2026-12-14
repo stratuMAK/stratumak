@@ -1,5 +1,5 @@
 // Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
-// License: GPL Version 2
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Client-side collect-all validation of IDL @constraints, generated into the
 // TypeScript and Python clients. Unlike the server (fail-fast, authoritative),
 // clients gather *all* violations and raise them together so a UI can highlight

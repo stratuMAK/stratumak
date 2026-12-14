@@ -1,5 +1,5 @@
 // Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
-// License: GPL Version 2
+// SPDX-License-Identifier: GPL-2.0-only
 
 // Behavioural tests for the halscope module against a real in-process HAL
 // instance (link_test.go pulls in the HAL C symbols).

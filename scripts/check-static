@@ -24,9 +24,14 @@
 #          build; here it fails the PR in a second.
 #
 #   licence: every hand-written web application source (src/webapp, .ts
-#          .vue .mjs outside src/generated) carries an SPDX-License-Identifier
-#          line.  The web applications are the part of the tree that is
-#          tagged throughout; the rest still carries the free-text headers.
+#          .vue .mjs outside src/generated) and every source of the Go server
+#          (src/stmak/{internal,cmd,pkg}, .go .c .h .cc outside generated and
+#          testdata) carries an SPDX-License-Identifier line, except the
+#          paths listed in src/stmak/licence-pending.txt.  Within one
+#          directory of the Go server all files carry the same identifier: a
+#          port of GPL-2.0-only code must not gain an "or later" file by
+#          accident.  The rest of the tree still carries the inherited
+#          free-text headers.
 #
 # Compiler warnings are NOT gated here: every CI build job configures with
 # --enable-werror, so the compiler itself fails on one, in every path, without
@@ -106,6 +111,37 @@ if [ "$MODE" = licence ] || [ "$MODE" = all ]; then
     if [ -n "$untagged" ]; then
         echo "check-static: no SPDX-License-Identifier line in:" >&2
         echo "$untagged" | sed 's/^/   /' >&2
+        rc=1
+    fi
+
+    echo "== licence tags (gate: SPDX line in every Go server source, one identifier per directory) =="
+    pending=$(sed -e 's/#.*//' -e '/^[[:space:]]*$/d' -e 's|^|src/stmak/|' src/stmak/licence-pending.txt)
+    stmak_src=$(git ls-files src/stmak/internal src/stmak/cmd src/stmak/pkg |
+        grep -E '\.(go|c|h|cc)$' | grep -v -E '/generated/|/testdata/' |
+        while read -r f; do
+            skip=
+            for p in $pending; do
+                case "$p" in
+                    */) case "$f" in "$p"*) skip=1 ;; esac ;;
+                    *)  [ "$f" = "$p" ] && skip=1 ;;
+                esac
+            done
+            [ -z "$skip" ] && echo "$f"
+        done)
+    # shellcheck disable=SC2086
+    untagged=$(grep -L 'SPDX-License-Identifier:' $stmak_src)
+    if [ -n "$untagged" ]; then
+        echo "check-static: no SPDX-License-Identifier line in (tag it like its directory, see src/stmak/licence-pending.txt):" >&2
+        echo "$untagged" | sed 's/^/   /' >&2
+        rc=1
+    fi
+    # shellcheck disable=SC2086
+    mixed=$(grep -H -m1 -o 'SPDX-License-Identifier: .*' $stmak_src |
+        sed -E 's#^(src/stmak/[a-z]+/[^/:]+)[^:]*:SPDX-License-Identifier: *#\1 #' |
+        sort -u | awk '{n[$1]++; t[$1]=t[$1] " " $2} END {for (d in n) if (n[d]>1) print "   " d ":" t[d]}')
+    if [ -n "$mixed" ]; then
+        echo "check-static: more than one licence identifier in one directory:" >&2
+        echo "$mixed" >&2
         rc=1
     fi
 fi

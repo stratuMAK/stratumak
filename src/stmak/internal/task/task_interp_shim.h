@@ -1,6 +1,6 @@
 /*
  * Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
- * License: GPL Version 2
+ * SPDX-License-Identifier: GPL-2.0-only
  */
 // task_interp_shim.h — C declarations for the interpreter shim functions.
 // This header is included by interp.go via cgo.

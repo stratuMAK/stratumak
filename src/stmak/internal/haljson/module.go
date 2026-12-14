@@ -1,5 +1,5 @@
 // Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
-// License: GPL Version 2
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Package haljson registers the haljson HAL-to-JSON bridge module with the
 // stratuMAK module registry. It creates HAL pins from an XML configuration file and
 // exposes them as structured JSON via REST (GET/POST) and WebSocket

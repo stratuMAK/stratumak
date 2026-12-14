@@ -1,7 +1,7 @@
 // pnp_deadzone_rt.c — the pnptask dead-zone clearance function.
 //
 // Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
-// License: GPL Version 2
+// SPDX-License-Identifier: GPL-2.0-or-later
 //
 // A real translation unit, not a cgo preamble, because that is what
 // "make rt-effects-check" compiles with -Wfunction-effects — see

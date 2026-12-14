@@ -36,7 +36,7 @@ are welcome until it is replaced.
 | C on the real-time path | clang function-effects analysis | `make -C src rt-effects-check` |
 | C and shell | static analyzers | `scripts/check-static` |
 | TypeScript and Vue | ESLint, `vue-tsc`, unit tests | `scripts/check-webapps.sh` |
-| Web application sources | an `SPDX-License-Identifier` line in every file | `scripts/check-static` |
+| Licence tags | an `SPDX-License-Identifier` line in every web application and Go server source, one identifier per Go directory | `scripts/check-static` |
 | Packaging | lintian, install and smoke test | `scripts/package-gate.sh` |
 
 If a tool accepts it, the form is fine. Nobody argues about brace placement in
