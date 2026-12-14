@@ -1,3 +1,7 @@
+<!--
+  Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
+  SPDX-License-Identifier: GPL-2.0-or-later
+-->
 <script setup lang="ts">
 // The chart editor, as a dialog over the section display — the same shape the
 // rung editor has, and for the same reason: a page is sixteen cells square, and

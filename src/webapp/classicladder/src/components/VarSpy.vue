@@ -1,3 +1,7 @@
+<!--
+  Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
+  SPDX-License-Identifier: GPL-2.0-or-later
+-->
 <script setup lang="ts">
 // The spy windows — 2.9's spy_vars_gtk.c, which is two of them.
 //

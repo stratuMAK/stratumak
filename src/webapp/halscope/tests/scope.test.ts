@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 // Request-level write-path tests for the halscope store.
 //
 // fetch is stubbed at the network boundary so every assertion covers the real

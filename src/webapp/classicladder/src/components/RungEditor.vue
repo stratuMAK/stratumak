@@ -1,3 +1,7 @@
+<!--
+  Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
+  SPDX-License-Identifier: GPL-2.0-or-later
+-->
 <script setup lang="ts">
 // The rung editor, as a dialog over the section display — which is where 2.9
 // puts it too.

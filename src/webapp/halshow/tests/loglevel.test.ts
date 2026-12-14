@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 // The server log-level control (the replacement for the retired Tk
 // "Set Debug Level" tool). The value is process-global and any halcmd client
 // can change it, so the contract under test is: always read it back from the

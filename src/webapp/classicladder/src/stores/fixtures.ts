@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 // Shared fixtures and a fetch stub for the store tests.
 //
 // The stub records every request, so a test can assert what the editor sent as

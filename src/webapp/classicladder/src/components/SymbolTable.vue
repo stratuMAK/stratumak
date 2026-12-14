@@ -1,3 +1,7 @@
+<!--
+  Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
+  SPDX-License-Identifier: GPL-2.0-or-later
+-->
 <script setup lang="ts">
 // 2.9's symbols_gtk.c: the operator-facing names for variables.
 //

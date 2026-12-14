@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 // Request-level write-path tests: the exact REST calls emitted by the set
 // paths, error surfacing (H-4) and the H-1 capture-at-open regression.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';

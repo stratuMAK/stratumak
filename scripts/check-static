@@ -1,5 +1,5 @@
 #!/bin/bash
-# check-static [shell|c|manpages|all]
+# check-static [shell|c|manpages|licence|all]
 #
 # Scoped, ENFORCING static analysis for the code this fork owns.
 #
@@ -22,6 +22,11 @@
 #          lintian's no-manual-page, which package-gate (lintian --fail-on
 #          warning) enforces only after the merge, from a 20-minute package
 #          build; here it fails the PR in a second.
+#
+#   licence: every hand-written web application source (src/webapp, .ts
+#          .vue .mjs outside src/generated) carries an SPDX-License-Identifier
+#          line.  The web applications are the part of the tree that is
+#          tagged throughout; the rest still carries the free-text headers.
 #
 # Compiler warnings are NOT gated here: every CI build job configures with
 # --enable-werror, so the compiler itself fails on one, in every path, without
@@ -92,6 +97,17 @@ if [ "$MODE" = manpages ] || [ "$MODE" = all ]; then
             fi
         done
     done
+fi
+
+if [ "$MODE" = licence ] || [ "$MODE" = all ]; then
+    echo "== licence tags (gate: SPDX line in every web application source) =="
+    untagged=$(git ls-files 'src/webapp/*.ts' 'src/webapp/*.vue' 'src/webapp/*.mjs' |
+        grep -v '/generated/' | xargs grep -L 'SPDX-License-Identifier:')
+    if [ -n "$untagged" ]; then
+        echo "check-static: no SPDX-License-Identifier line in:" >&2
+        echo "$untagged" | sed 's/^/   /' >&2
+        rc=1
+    fi
 fi
 
 exit $rc

@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 // The generated watch client's subscribe settles with the server's answer:
 // resolved by the acknowledgement naming it, rejected by a refusal naming it
 // or by the socket closing first.

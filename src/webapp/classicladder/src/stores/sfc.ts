@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 // Editing a sequential (SFC) chart — 2.9's edit_sequential.c.
 //
 // The chart is edited on a copy and written whole: a step is named by its slot

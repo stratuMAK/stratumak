@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 import { reactive } from 'vue';
 import { APIError, ToolsClient, type ToolEntry, type ToolUnits } from '../generated/tools_client';
 

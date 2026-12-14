@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 // The editing half of the store: reading names an operator typed, keeping a
 // rung edit on a copy, and what actually goes over the wire.
 //
