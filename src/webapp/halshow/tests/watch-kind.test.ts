@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 // H-9 regressions: watch entries are (name, kind) tuples so a signal that
 // shares its name with a pin is set via the signal endpoint, not pin-first
 // precedence. Covers tuple persistence round-trip, legacy string-format

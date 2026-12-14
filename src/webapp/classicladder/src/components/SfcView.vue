@@ -1,3 +1,7 @@
+<!--
+  Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
+  SPDX-License-Identifier: GPL-2.0-or-later
+-->
 <script setup lang="ts">
 // The sequential (SFC) chart — 2.9's drawing_sequential.c.
 //

@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 // Form model and strict numeric parsing for ToolEditDialog, kept out of the
 // component so the parse/validate rules are testable without mounting it.
 import type { ToolEntry } from '../generated/tools_client';

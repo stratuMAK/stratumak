@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 // The display-formatting rules carried over from the Tk linuxcnctop. These are
 // 2.9 semantics, not cosmetics: a wrong axis-mask filter or a missed sequence
 // number in active_gcodes shows the operator a machine that does not exist.

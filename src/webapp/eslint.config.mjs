@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 // Shared ESLint flat config for the stmak webapps.
 //
 // Scope: every app's hand-written source. Excluded: each app's src/generated/**

@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 // Flattening and value formatting for the emcstat StatFull snapshot.
 //
 // This is the transliteration of the `maps` dict in the Tk linuxcnctop

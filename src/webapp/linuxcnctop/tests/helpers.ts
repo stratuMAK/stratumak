@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 // Test doubles: stubbed fetch + fake WebSocket, and a StatFull builder.
 import { vi } from 'vitest';
 import type { StatFull } from '../src/generated/emcstat_client';

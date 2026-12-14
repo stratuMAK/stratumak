@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 // H-2/H-8/H-5 regressions: watch WS reconnect loop with backoff, stale
 // flagging, subscribe-while-connecting guard, meta re-resolve value clearing.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';

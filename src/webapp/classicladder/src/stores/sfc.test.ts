@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 // The chart editor's algebra — 2.9's edit_sequential.c, and what it builds.
 //
 // These drive the store the way an author drives the toolbar: pick a tool,

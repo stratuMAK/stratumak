@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 // Shared test doubles: stubbed fetch (request-recording) + fake WebSocket.
 import { vi } from 'vitest';
 

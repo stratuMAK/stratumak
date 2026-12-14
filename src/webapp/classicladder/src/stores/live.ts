@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 // What the machine is doing, as opposed to what the program says — this store
 // holds only values the controller pushes, and drops all of them the moment the
 // connection goes.

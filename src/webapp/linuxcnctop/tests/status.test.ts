@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 // Store behaviour: the watch subscription, change highlighting, and the
 // connection-loss contract (never render a dead server's last values as live).
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
