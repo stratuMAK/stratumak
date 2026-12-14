@@ -113,8 +113,10 @@ stratuMAK is free software under two licences, and the split is deliberate:
 
 - **LGPL** for the interface a module is built against: the headers in
   `src/stmak/pkg/cmodule/`, the GMI library headers in `src/gmi/lib/`, and the
-  HAL and RTAPI headers. An integrator can build a machine-specific module
-  against them under a licence of their choice.
+  HAL and RTAPI headers. The intent is that an integrator can build a
+  machine-specific module against them. The exact terms for such modules are
+  still being clarified; until they are written down here, the header of each
+  file is what counts.
 - **GPL-2.0** for everything else, so that improvements to stratuMAK itself
   come back to everyone.
 
