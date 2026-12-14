@@ -399,6 +399,9 @@ This project contains code under multiple open source licenses:
 - **LGPL-2.1+** — Classic Ladder RT engine, originally by Marc Le Douarain.
 
 See individual source file headers for per-file license and copyright details.
+In the Go server (`src/stmak`) and the web applications the header is an SPDX
+tag. It says `GPL-2.0-only` where the code is ported from sources that are
+GPL version 2 without "or later", and `GPL-2.0-or-later` otherwise.
 
 ## Status
 

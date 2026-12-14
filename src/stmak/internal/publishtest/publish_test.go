@@ -1,5 +1,5 @@
 // Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
-// License: GPL Version 2
+// SPDX-License-Identifier: GPL-2.0-or-later
 
 // Package publishtest exercises the generated @publish drain's multi-subscriber
 // delivery at runtime against a real generated package (emcerror). It is the

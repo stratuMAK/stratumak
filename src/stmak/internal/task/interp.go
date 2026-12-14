@@ -1,5 +1,5 @@
 // Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
-// License: GPL Version 2
+// SPDX-License-Identifier: GPL-2.0-only
 package task
 
 // #cgo CXXFLAGS: -I${SRCDIR}/../../.. -I${SRCDIR}/../../../../include -I${SRCDIR}/../../../cnc/rs274ngc -I${SRCDIR}/../../../cnc/tooldata -I${SRCDIR}/../../generated/gmi/interp_ext -I${SRCDIR}/../../generated/gmi/interp_ctx -I${SRCDIR}/../../generated/gmi/mcode_handler -I${SRCDIR}/../../pkg/cmodule -std=c++17

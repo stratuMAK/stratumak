@@ -1,5 +1,5 @@
 // Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
-// License: GPL Version 2
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Package check performs semantic validation of a parsed GMI API, focused on
 // the inline @constraints declared on fields and parameters. It runs after
 // parsing and before code generation so that mistyped or contradictory

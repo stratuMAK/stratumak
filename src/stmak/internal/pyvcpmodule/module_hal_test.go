@@ -1,5 +1,5 @@
 // Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
-// License: GPL Version 2
+// SPDX-License-Identifier: GPL-2.0-or-later
 
 // HAL-backed behavioural tests for the PyVCP module. These exercise the parts
 // that only mean anything against real HAL pins: the periodic scan (changepin

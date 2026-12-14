@@ -1,7 +1,7 @@
 //go:build cgo
 
 // Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
-// License: GPL Version 2
+// SPDX-License-Identifier: GPL-2.0-only
 
 // Executor tests against a real in-process HAL instance. The companion
 // executor_test.go is `!cgo` and can only prove that each token type reaches

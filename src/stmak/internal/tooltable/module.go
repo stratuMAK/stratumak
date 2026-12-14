@@ -1,5 +1,5 @@
 // Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
-// License: GPL Version 2
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Package tooltable implements a tool table gomod using the persist API.
 //
 // It registers as "tooltable" and exposes the tooltable GMI API for CRUD

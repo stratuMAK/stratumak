@@ -1,5 +1,5 @@
 // Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
-// License: GPL Version 2
+// SPDX-License-Identifier: GPL-2.0-only
 package task
 
 // Unit tests for interpreter offset arithmetic (G52/G92, G5x, G10), driven

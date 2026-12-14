@@ -1,5 +1,5 @@
 // Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
-// License: GPL Version 2
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Command stmakd is the Go-based server process for LinuxCNC.
 //
 // For RIP builds, source rip-environment first to set up PATH, LD_LIBRARY_PATH,

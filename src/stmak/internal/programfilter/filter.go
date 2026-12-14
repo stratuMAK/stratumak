@@ -1,5 +1,5 @@
 // Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
-// License: GPL Version 2
+// SPDX-License-Identifier: GPL-2.0-or-later
 
 // Package programfilter runs the [FILTER] converter that turns a source file
 // (an image, a DXF, a script) into the G-code the interpreter executes.

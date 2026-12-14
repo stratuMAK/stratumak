@@ -1,7 +1,7 @@
 // pnp_deadzone_rt.h — dead-zone clearance, evaluated in the servo cycle.
 //
 // Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
-// License: GPL Version 2
+// SPDX-License-Identifier: GPL-2.0-or-later
 //
 // One pin per configured DEADZONE_FILE says whether the machine point is clear
 // of that drawing's zones. It answers a question the route planner cannot:

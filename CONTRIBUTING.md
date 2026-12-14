@@ -117,13 +117,22 @@ stratuMAK is free software under two licences, and the split is deliberate:
   machine-specific module against them. The exact terms for such modules are
   still being clarified; until they are written down here, the header of each
   file is what counts.
-- **GPL-2.0** for everything else, so that improvements to stratuMAK itself
-  come back to everyone.
+- **GPL version 2** for everything else, so that improvements to stratuMAK
+  itself come back to everyone. Some parts are "version 2 only", others
+  "version 2 or later": code ported from LinuxCNC or other sources keeps the
+  terms of what it was ported from.
 
 The header of each file names its licence. **Your contribution comes under the
 licence of the file it changes.** A new file carries a copyright line and a
 licence line like its neighbours; a new interface header is LGPL, anything
 else is GPL. You keep the copyright on what you write.
+
+In the Go server (`src/stmak`) and the web applications the licence line is an
+SPDX tag, `SPDX-License-Identifier: GPL-2.0-only` or `GPL-2.0-or-later`, and
+all files of one directory carry the same one. A new file takes the tag of its
+directory; `scripts/check-static` checks both. A new directory is
+`GPL-2.0-or-later` unless its code is ported from a "version 2 only" source —
+say in the pull request what it derives from.
 
 Every commit must carry a sign-off line:
 

@@ -1,5 +1,5 @@
 // Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
-// License: GPL Version 2
+// SPDX-License-Identifier: GPL-2.0-or-later
 
 // WebSocket protocol coverage: the malformed-message paths, the per-connection
 // watch factory, delta encoding, binary watches, and the panic/error containment

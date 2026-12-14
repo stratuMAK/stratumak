@@ -1,5 +1,5 @@
 // Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
-// License: GPL Version 2
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Package launcher — stmak_env.go provides the Go-side log ring drain loop
 // and INI callback implementations for the stratuMAK C plugin environment.
 //

@@ -1,5 +1,5 @@
 // Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
-// License: GPL Version 2
+// SPDX-License-Identifier: GPL-2.0-or-later
 
 // Connection-cap tests (finding N9). The caps bound two different resources —
 // accepted TCP connections and live WebSocket connections — so each is tested

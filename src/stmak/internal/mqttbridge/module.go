@@ -1,5 +1,5 @@
 // Copyright (C) 2026 Sascha Ittner <sascha.ittner@modusoft.de>
-// License: GPL Version 2
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Package mqttbridge registers the MQTT bridge module with the stratuMAK module
 // registry. It creates HAL pins from an XML config and bridges them
 // bidirectionally to an MQTT broker.
